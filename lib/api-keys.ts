@@ -34,7 +34,7 @@ export function parseApiKeyList(value: unknown): string[] {
   return keys;
 }
 
-function keyFingerprint(key: string): string {
+export function keyFingerprint(key: string): string {
   return createHash("sha256").update(key).digest("hex");
 }
 
@@ -69,24 +69,38 @@ export class ApiKeyPool {
   }
 
   order(keys: string[], now = Date.now()): string[] {
-    if (keys.length === 0) return [];
-    const start = this.cursor % keys.length;
-    this.cursor = (this.cursor + 1) % keys.length;
+    return this.orderBy(keys, keyFingerprint, now);
+  }
 
-    const rotated = [...keys.slice(start), ...keys.slice(0, start)];
-    const ready: string[] = [];
-    const cooling: string[] = [];
-    for (const key of rotated) {
-      if ((this.cooldownUntil.get(keyFingerprint(key)) || 0) > now) cooling.push(key);
-      else ready.push(key);
+  /**
+   * Same round-robin rotation over arbitrary items, identified by `identity`.
+   * OpenRouter connections use this so a key + URL + model bundle rotates as
+   * one unit and one failed bundle cools down without touching the others.
+   */
+  orderBy<T>(items: T[], identity: (item: T) => string, now = Date.now()): T[] {
+    if (items.length === 0) return [];
+    const start = this.cursor % items.length;
+    this.cursor = (this.cursor + 1) % items.length;
+
+    const rotated = [...items.slice(start), ...items.slice(0, start)];
+    const ready: T[] = [];
+    const cooling: T[] = [];
+    for (const item of rotated) {
+      if ((this.cooldownUntil.get(identity(item)) || 0) > now) cooling.push(item);
+      else ready.push(item);
     }
     return [...ready, ...cooling];
   }
 
   noteFailure(key: string, status: number | string | undefined, now = Date.now()): void {
+    this.noteIdentityFailure(keyFingerprint(key), status, now);
+  }
+
+  /** Record an account-level failure against an already-hashed identity. */
+  noteIdentityFailure(identity: string, status: number | string | undefined, now = Date.now()): void {
     const cooldown = this.cooldownMs[Number(status)];
     if (!cooldown) return;
-    this.cooldownUntil.set(keyFingerprint(key), now + cooldown);
+    this.cooldownUntil.set(identity, now + cooldown);
     if (this.cooldownUntil.size > 100) {
       for (const [entry, until] of this.cooldownUntil) {
         if (until <= now) this.cooldownUntil.delete(entry);

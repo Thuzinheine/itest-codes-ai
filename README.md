@@ -95,10 +95,12 @@ GEMINI_API_KEY="your-gemini-api-key-here"
 > 💡 **UI မှလည်း ထည့်နိုင်သည်** — App ဖွင့်ပြီး **Settings → Gemini API Key** တွင်
 > key ထည့်၍ သိမ်းဆည်းနိုင်သည်။ ဤနည်းဖြင့် ထည့်လျှင် `.env` မလိုပါ။
 >
-> 🔁 **OpenRouter key များစွာ** — **Settings → OpenRouter** တွင် key တစ်ခုချင်း
-> (တစ်ကြောင်းတစ်ခု သို့မဟုတ် ကော်မာဖြင့်) ထည့်နိုင်သည်။ Request တိုင်း key
-> အလှည့်ကျ စတင်ပြီး key တစ်ခု quota ကုန် / rate-limit / invalid ဖြစ်လျှင်
-> နောက်တစ်ခုကို အလိုအလျောက် ကူးသုံးသည်။ Server မှ သုံးလိုလျှင်
+> 🔁 **OpenRouter connection များစွာ** — **Settings → OpenRouter / Custom** တွင်
+> connection တစ်ခုချင်းစီကို **Custom API Key + URL** ထည့် → **Model စာရင်း ဖတ်မည်** →
+> model ရွေး → **သိမ်းမည်** ဖြင့် တစ်ခုချင်းစီ သိမ်းပါ။ ပြီးလျှင်
+> **"နောက်တစ်ခု ထပ်ထည့်ရန်"** ကို နှိပ်ပြီး နောက် key/URL/model ကို ထပ်ထည့်နိုင်သည်။
+> Request တိုင်း connection အလှည့်ကျ စတင်ပြီး key တစ်ခု quota ကုန် / rate-limit /
+> invalid ဖြစ်လျှင် နောက်တစ်ခုကို အလိုအလျောက် ကူးသုံးသည်။ Server မှ သုံးလိုလျှင်
 > `OPENROUTER_API_KEYS="key1,key2,key3"` ထည့်ပါ။
 
 ### ၃။ အလုပ်လုပ်အောင် Run လုပ်ခြင်း

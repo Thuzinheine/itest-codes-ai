@@ -54,4 +54,35 @@ describe("ApiKeyPool", () => {
     pool.noteFailure("a", 504, 1_000);
     assert.deepEqual(pool.order(["a", "b"], 2_000), ["a", "b"]);
   });
+
+  it("rotates whole connections (key + endpoint + model) as one unit", () => {
+    type Connection = { key: string; model: string };
+    const pool = new ApiKeyPool();
+    const connections: Connection[] = [
+      { key: "k1", model: "model-a" },
+      { key: "k2", model: "model-b" },
+    ];
+    const identity = (connection: Connection) => `${connection.key}|${connection.model}`;
+
+    assert.deepEqual(pool.orderBy(connections, identity), [
+      { key: "k1", model: "model-a" },
+      { key: "k2", model: "model-b" },
+    ]);
+    assert.deepEqual(pool.orderBy(connections, identity), [
+      { key: "k2", model: "model-b" },
+      { key: "k1", model: "model-a" },
+    ]);
+
+    // An out-of-credit connection moves behind the healthy one until cooldown ends.
+    pool.noteIdentityFailure("k2|model-b", 402, 1_000);
+    assert.deepEqual(pool.orderBy(connections, identity, 2_000), [
+      { key: "k1", model: "model-a" },
+      { key: "k2", model: "model-b" },
+    ]);
+    // Both entries are still available; a recovered connection returns to rotation.
+    assert.deepEqual(pool.orderBy(connections, identity, 700_000), [
+      { key: "k2", model: "model-b" },
+      { key: "k1", model: "model-a" },
+    ]);
+  });
 });

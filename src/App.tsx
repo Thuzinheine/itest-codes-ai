@@ -27,6 +27,7 @@ import {
   History,
   CheckCheck,
   Plus,
+  Pencil,
   Copy,
   Check,
   ZoomIn,
@@ -131,6 +132,35 @@ interface SavedHistoryItem {
 
 // Only used for the OpenRouter / OpenAI-compatible provider, never for the Gemini API.
 const DEFAULT_OPENROUTER_MODEL = "google/gemini-3.8-flash";
+const DEFAULT_OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
+/** One saved OpenRouter connection = one key + endpoint + model bundle. */
+interface OpenRouterConnection {
+  id: string;
+  apiKey: string;
+  endpoint: string;
+  model: string;
+}
+interface DraftOpenRouterConnection {
+  /** Existing connection id while editing; null for a new connection. */
+  id: string | null;
+  apiKey: string;
+  endpoint: string;
+  model: string;
+}
+const MAX_OPENROUTER_CONNECTIONS = 20;
+function makeConnectionId(): string {
+  return `or_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+/** Payload shape accepted by the server: one key + endpoint + model per entry. */
+function serializeOpenRouterConnections(connections: OpenRouterConnection[]) {
+  return connections
+    .map((connection) => ({
+      apiKey: connection.apiKey.trim(),
+      endpoint: connection.endpoint.trim() || DEFAULT_OPENROUTER_ENDPOINT,
+      model: connection.model.trim(),
+    }))
+    .filter((connection) => connection.apiKey && connection.model);
+}
 
 /** Fired whenever a save fails (quota full, private mode, blocked storage). */
 const STORAGE_ERROR_EVENT = "odds-storage-error";
@@ -1051,9 +1081,9 @@ export default function App() {
   // between Gemini and OpenRouter never overwrites the other key.
   const [apiProvider, setApiProvider] = useState<"gemini" | "openrouter">("gemini");
   const [geminiApiKey, setGeminiApiKey] = useState("");
-  const [openRouterApiKey, setOpenRouterApiKey] = useState("");
-  const [openRouterEndpoint, setOpenRouterEndpoint] = useState("https://openrouter.ai/api/v1/chat/completions");
-  const [openRouterModel, setOpenRouterModel] = useState(DEFAULT_OPENROUTER_MODEL);
+  /** Saved OpenRouter connections (key + endpoint + model). Requests rotate
+   *  across them in this order and skip a failed connection automatically. */
+  const [openRouterConnections, setOpenRouterConnections] = useState<OpenRouterConnection[]>([]);
   /** Keys stay in sessionStorage by default; persisting them on disk is an
    *  explicit opt-in because any script on the page can read localStorage. */
   const [rememberApiKey, setRememberApiKey] = useState(false);
@@ -1066,10 +1096,9 @@ export default function App() {
   // Settings draft state (for OK / Cancel editing in Settings tab)
   const [draftApiProvider, setDraftApiProvider] = useState<"gemini" | "openrouter">("gemini");
   const [draftGeminiApiKey, setDraftGeminiApiKey] = useState("");
-  const [draftOpenRouterApiKey, setDraftOpenRouterApiKey] = useState("");
-  const [draftOpenRouterEndpoint, setDraftOpenRouterEndpoint] = useState("https://openrouter.ai/api/v1/chat/completions");
-  const [draftOpenRouterModel, setDraftOpenRouterModel] = useState(DEFAULT_OPENROUTER_MODEL);
   const [draftRememberApiKey, setDraftRememberApiKey] = useState(false);
+  /** The OpenRouter connection currently being added or edited in Settings. */
+  const [connectionForm, setConnectionForm] = useState<DraftOpenRouterConnection | null>(null);
   const [showApiKey, setShowApiKey] = useState(false);
   const [settingsSavedMsg, setSettingsSavedMsg] = useState<string | null>(null);
   /** One timer for the saved-chip, so a second save cannot be cleared early by
@@ -1104,19 +1133,8 @@ export default function App() {
   const [testResult, setTestResult] = useState<{
     ok: boolean;
     message: string;
-    keys?: Array<{ index: number; ok: boolean; message: string }>;
+    keys?: Array<{ index: number; ok: boolean; message: string; model?: string }>;
   } | null>(null);
-
-  const customApiKey = apiProvider === "openrouter" ? openRouterApiKey : geminiApiKey;
-  const draftApiKey = draftApiProvider === "openrouter" ? draftOpenRouterApiKey : draftGeminiApiKey;
-  const draftApiKeys = splitApiKeys(draftApiKey);
-  const setDraftApiKey = (value: string) => {
-    if (draftApiProvider === "openrouter") {
-      setDraftOpenRouterApiKey(value);
-    } else {
-      setDraftGeminiApiKey(value);
-    }
-  };
 
   // Input state (images kept in memory only so localStorage never overflows)
   const [localImages, setLocalImages] = useState<string[]>([]);
@@ -1360,20 +1378,67 @@ export default function App() {
       console.error(e);
     }
 
-    // Migrate the old single-key format to the per-provider keys.
+    // Migrate the old single-key format to the per-provider keys. The legacy
+    // `customApiKey` belonged to whichever provider was selected back then, so
+    // only give it to Gemini when that was the provider.
     const legacyKey = typeof parsedSettings.customApiKey === "string" ? parsedSettings.customApiKey : "";
+    const legacyGeminiKey = legacyKey && parsedSettings.apiProvider !== "openrouter" ? legacyKey : "";
     const savedGeminiKey =
       typeof savedSecrets.geminiApiKey === "string"
         ? savedSecrets.geminiApiKey
         : typeof parsedSettings.geminiApiKey === "string"
         ? parsedSettings.geminiApiKey
-        : legacyKey;
-    const savedOpenRouterKey =
+        : legacyGeminiKey;
+    const legacyOpenRouterKey =
       typeof savedSecrets.openRouterApiKey === "string"
         ? savedSecrets.openRouterApiKey
         : typeof parsedSettings.openRouterApiKey === "string"
         ? parsedSettings.openRouterApiKey
-        : legacyKey;
+        : "";
+
+    // Saved OpenRouter connections: [{ id, apiKey, endpoint, model }]. Older
+    // builds stored one key list plus a single endpoint/model; convert that
+    // into one connection per key so nothing is lost on upgrade.
+    const savedConnections: OpenRouterConnection[] = [];
+    const rawConnections = Array.isArray(savedSecrets.openRouterConnections)
+      ? savedSecrets.openRouterConnections
+      : [];
+    const savedKeyFingerprints = new Set<string>();
+    for (const raw of rawConnections) {
+      if (!raw || typeof raw !== "object") continue;
+      const apiKey = typeof raw.apiKey === "string" ? raw.apiKey.trim() : "";
+      const model = typeof raw.model === "string" ? raw.model.trim() : "";
+      if (apiKey && savedKeyFingerprints.has(apiKey)) continue;
+      if (apiKey) savedKeyFingerprints.add(apiKey);
+      if (!apiKey || !model) continue;
+      const endpoint =
+        typeof raw.endpoint === "string" && raw.endpoint.trim()
+          ? raw.endpoint.trim()
+          : DEFAULT_OPENROUTER_ENDPOINT;
+      savedConnections.push({
+        id: typeof raw.id === "string" && raw.id ? raw.id : makeConnectionId(),
+        apiKey,
+        endpoint,
+        model,
+      });
+      if (savedConnections.length >= MAX_OPENROUTER_CONNECTIONS) break;
+    }
+    if (savedConnections.length === 0 && legacyOpenRouterKey) {
+      const endpoint =
+        typeof parsedSettings.openRouterEndpoint === "string" && parsedSettings.openRouterEndpoint.trim()
+          ? parsedSettings.openRouterEndpoint.trim()
+          : DEFAULT_OPENROUTER_ENDPOINT;
+      const model =
+        typeof parsedSettings.openRouterModel === "string" && parsedSettings.openRouterModel.trim()
+          ? parsedSettings.openRouterModel.trim()
+          : DEFAULT_OPENROUTER_MODEL;
+      for (const key of splitApiKeys(legacyOpenRouterKey)) {
+        if (savedKeyFingerprints.has(key)) continue;
+        savedKeyFingerprints.add(key);
+        savedConnections.push({ id: makeConnectionId(), apiKey: key, endpoint, model });
+        if (savedConnections.length >= MAX_OPENROUTER_CONNECTIONS) break;
+      }
+    }
 
     if (parsedSettings.apiProvider) {
       setApiProvider(parsedSettings.apiProvider);
@@ -1381,27 +1446,34 @@ export default function App() {
     }
     setGeminiApiKey(savedGeminiKey);
     setDraftGeminiApiKey(savedGeminiKey);
-    setOpenRouterApiKey(savedOpenRouterKey);
-    setDraftOpenRouterApiKey(savedOpenRouterKey);
-    if (parsedSettings.openRouterEndpoint) {
-      setOpenRouterEndpoint(parsedSettings.openRouterEndpoint);
-      setDraftOpenRouterEndpoint(parsedSettings.openRouterEndpoint);
-    }
-    if (parsedSettings.openRouterModel) {
-      setOpenRouterModel(parsedSettings.openRouterModel);
-      setDraftOpenRouterModel(parsedSettings.openRouterModel);
-    }
+    setOpenRouterConnections(savedConnections);
     if (parsedSettings.language) setLanguage(parsedSettings.language);
     if (parsedSettings.theme) setTheme(parsedSettings.theme);
     if (parsedSettings.scanMode) setScanMode(parsedSettings.scanMode);
 
-    if (savedGeminiKey || savedOpenRouterKey) {
-      const secretPayload = JSON.stringify({ geminiApiKey: savedGeminiKey, openRouterApiKey: savedOpenRouterKey });
+    if (savedGeminiKey || savedConnections.length > 0) {
+      const secretPayload = JSON.stringify({
+        geminiApiKey: savedGeminiKey,
+        openRouterConnections: savedConnections,
+      });
       if (remember) safeSetLocalStorage(SETTINGS_SECRETS_KEY, secretPayload);
       else safeSetSessionStorage(SETTINGS_SECRETS_KEY, secretPayload);
     }
-    if (parsedSettings.geminiApiKey || parsedSettings.openRouterApiKey || parsedSettings.customApiKey) {
-      const { geminiApiKey: _gemini, openRouterApiKey: _openRouter, customApiKey: _legacy, ...rest } = parsedSettings;
+    if (
+      parsedSettings.geminiApiKey ||
+      parsedSettings.openRouterApiKey ||
+      parsedSettings.customApiKey ||
+      parsedSettings.openRouterEndpoint ||
+      parsedSettings.openRouterModel
+    ) {
+      const {
+        geminiApiKey: _gemini,
+        openRouterApiKey: _openRouter,
+        customApiKey: _legacy,
+        openRouterEndpoint: _legacyEndpoint,
+        openRouterModel: _legacyModel,
+        ...rest
+      } = parsedSettings;
       safeSetLocalStorage(SETTINGS_KEY, JSON.stringify(rest));
     }
 
@@ -1486,47 +1558,16 @@ export default function App() {
     return () => window.removeEventListener(STORAGE_ERROR_EVENT, onStorageError);
   }, [language]);
 
-  const saveSettings = (
-    newSettings: Partial<{
-      apiProvider: "gemini" | "openrouter";
-      geminiApiKey: string;
-      openRouterApiKey: string;
-      openRouterEndpoint: string;
-      openRouterModel: string;
-      language: "mm" | "en";
-      theme: "dark" | "light";
-      scanMode: "fast" | "balanced" | "accurate";
-      rememberApiKey: boolean;
-    }>
+  const persistSecrets = (
+    geminiKey: string,
+    connections: OpenRouterConnection[],
+    remember: boolean
   ) => {
-    const updated = {
-      apiProvider,
-      geminiApiKey,
-      openRouterApiKey,
-      openRouterEndpoint,
-      openRouterModel,
-      language,
-      theme,
-      scanMode,
-      rememberApiKey,
-      ...newSettings,
-    };
-    if (newSettings.apiProvider !== undefined) setApiProvider(newSettings.apiProvider);
-    if (newSettings.geminiApiKey !== undefined) setGeminiApiKey(newSettings.geminiApiKey);
-    if (newSettings.openRouterApiKey !== undefined) setOpenRouterApiKey(newSettings.openRouterApiKey);
-    if (newSettings.openRouterEndpoint !== undefined) setOpenRouterEndpoint(newSettings.openRouterEndpoint);
-    if (newSettings.openRouterModel !== undefined) setOpenRouterModel(newSettings.openRouterModel);
-    if (newSettings.language !== undefined) setLanguage(newSettings.language);
-    if (newSettings.theme !== undefined) setTheme(newSettings.theme);
-    if (newSettings.scanMode !== undefined) setScanMode(newSettings.scanMode);
-    if (newSettings.rememberApiKey !== undefined) setRememberApiKey(newSettings.rememberApiKey);
-
-    // Non-secret settings go to localStorage; keys go to sessionStorage unless
-    // the user explicitly asked to remember them on this device.
-    const { geminiApiKey: gemini, openRouterApiKey: openRouter, ...publicSettings } = updated;
-    safeSetLocalStorage(SETTINGS_KEY, JSON.stringify(publicSettings));
-    const secretPayload = JSON.stringify({ geminiApiKey: gemini, openRouterApiKey: openRouter });
-    if (updated.rememberApiKey) {
+    const secretPayload = JSON.stringify({
+      geminiApiKey: geminiKey,
+      openRouterConnections: connections,
+    });
+    if (remember) {
       safeSetLocalStorage(SETTINGS_SECRETS_KEY, secretPayload);
       try {
         sessionStorage.removeItem(SETTINGS_SECRETS_KEY);
@@ -1537,38 +1578,227 @@ export default function App() {
     }
   };
 
+  const saveSettings = (
+    newSettings: Partial<{
+      apiProvider: "gemini" | "openrouter";
+      geminiApiKey: string;
+      openRouterConnections: OpenRouterConnection[];
+      language: "mm" | "en";
+      theme: "dark" | "light";
+      scanMode: "fast" | "balanced" | "accurate";
+      rememberApiKey: boolean;
+    }>
+  ) => {
+    const updated = {
+      apiProvider,
+      geminiApiKey,
+      openRouterConnections,
+      language,
+      theme,
+      scanMode,
+      rememberApiKey,
+      ...newSettings,
+    };
+    if (newSettings.apiProvider !== undefined) setApiProvider(newSettings.apiProvider);
+    if (newSettings.geminiApiKey !== undefined) setGeminiApiKey(newSettings.geminiApiKey);
+    if (newSettings.openRouterConnections !== undefined) {
+      setOpenRouterConnections(newSettings.openRouterConnections);
+    }
+    if (newSettings.language !== undefined) setLanguage(newSettings.language);
+    if (newSettings.theme !== undefined) setTheme(newSettings.theme);
+    if (newSettings.scanMode !== undefined) setScanMode(newSettings.scanMode);
+    if (newSettings.rememberApiKey !== undefined) setRememberApiKey(newSettings.rememberApiKey);
+
+    // Non-secret settings go to localStorage; keys and OpenRouter connections
+    // go to sessionStorage unless the user explicitly asked to remember them.
+    const {
+      geminiApiKey: gemini,
+      openRouterConnections: connections,
+      ...publicSettings
+    } = updated;
+    safeSetLocalStorage(SETTINGS_KEY, JSON.stringify(publicSettings));
+    persistSecrets(gemini, connections, updated.rememberApiKey);
+  };
+
+  /** OpenRouter connections save one at a time as soon as their form is
+   *  submitted, so the list on screen is what the next request will use. */
+  const persistOpenRouterConnections = (next: OpenRouterConnection[]) => {
+    setOpenRouterConnections(next);
+    persistSecrets(geminiApiKey, next, rememberApiKey);
+  };
+
+  const resetModelPicker = () => {
+    setOpenRouterModels([]);
+    setModelPickerOpen(false);
+    setModelSearch("");
+    setModelVisionOnly(false);
+  };
+
+  const openNewConnectionForm = () => {
+    setConnectionForm({
+      id: null,
+      apiKey: "",
+      endpoint: DEFAULT_OPENROUTER_ENDPOINT,
+      model: "",
+    });
+    resetModelPicker();
+    setTestResult(null);
+  };
+
+  const openEditConnectionForm = (connection: OpenRouterConnection) => {
+    setConnectionForm({
+      id: connection.id,
+      apiKey: connection.apiKey,
+      endpoint: connection.endpoint,
+      model: connection.model,
+    });
+    resetModelPicker();
+    setTestResult(null);
+  };
+
+  const closeConnectionForm = () => {
+    setConnectionForm(null);
+    resetModelPicker();
+  };
+
+  const updateConnectionForm = (patch: Partial<DraftOpenRouterConnection>) => {
+    setConnectionForm((current) => (current ? { ...current, ...patch } : current));
+    setTestResult(null);
+  };
+
+  /**
+   * Validate and save the open connection form. Returns the full saved list
+   * (so callers can pass it straight to saveSettings without a stale state
+   * read) or null when validation failed.
+   */
+  const commitConnectionForm = (): OpenRouterConnection[] | null => {
+    if (!connectionForm) return openRouterConnections;
+    const apiKey = connectionForm.apiKey.trim();
+    const endpoint = connectionForm.endpoint.trim() || DEFAULT_OPENROUTER_ENDPOINT;
+    const model = connectionForm.model.trim();
+    // An opened-but-empty form has nothing to save; leave it open so the
+    // fields can still be filled, and only close it from the explicit Cancel.
+    if (!apiKey && !model) {
+      return openRouterConnections;
+    }
+    if (!apiKey) {
+      setTestResult({
+        ok: false,
+        message: language === "mm" ? "Custom API Key ကို အရင်ထည့်ပါ။" : "Enter the Custom API Key first.",
+      });
+      return null;
+    }
+    if (!model) {
+      setTestResult({
+        ok: false,
+        message:
+          language === "mm"
+            ? "Model စာရင်းဖတ်ပြီး model တစ်ခု ရွေးပါ (သို့မဟုတ် Model ID ရိုက်ထည့်ပါ)။"
+            : "Load the model list and pick a model (or type a Model ID).",
+      });
+      return null;
+    }
+    try {
+      const parsed = new URL(endpoint);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("protocol");
+    } catch {
+      setTestResult({
+        ok: false,
+        message:
+          language === "mm"
+            ? "Endpoint URL မမှန်ပါ။ http:// သို့မဟုတ် https:// ဖြင့် စပါ။"
+            : "Invalid endpoint URL. Start with http:// or https://",
+      });
+      return null;
+    }
+    const duplicate = openRouterConnections.some(
+      (connection) =>
+        connection.id !== connectionForm.id &&
+        connection.apiKey === apiKey &&
+        connection.endpoint === endpoint &&
+        connection.model === model
+    );
+    if (duplicate) {
+      setTestResult({
+        ok: false,
+        message:
+          language === "mm"
+            ? "ဒီ Key + URL + Model ပေါင်းစပ်မှုကို သိမ်းထားပြီးဖြစ်ပါသည်။"
+            : "This key + URL + model combination is already saved.",
+      });
+      return null;
+    }
+    if (!connectionForm.id && openRouterConnections.length >= MAX_OPENROUTER_CONNECTIONS) {
+      setTestResult({
+        ok: false,
+        message:
+          language === "mm"
+            ? `Connection အများဆုံး ${MAX_OPENROUTER_CONNECTIONS} ခုသာ ထည့်နိုင်ပါသည်။`
+            : `You can save up to ${MAX_OPENROUTER_CONNECTIONS} connections.`,
+      });
+      return null;
+    }
+    const next = connectionForm.id
+      ? openRouterConnections.map((connection) =>
+          connection.id === connectionForm.id
+            ? { ...connection, apiKey, endpoint, model }
+            : connection
+        )
+      : [...openRouterConnections, { id: makeConnectionId(), apiKey, endpoint, model }];
+    persistOpenRouterConnections(next);
+    setConnectionForm(null);
+    resetModelPicker();
+    return next;
+  };
+
+  const handleSaveConnection = () => {
+    if (!connectionForm) return;
+    const savedIndex = connectionForm.id
+      ? openRouterConnections.findIndex((connection) => connection.id === connectionForm.id)
+      : openRouterConnections.length;
+    const next = commitConnectionForm();
+    if (!next) return;
+    setTestResult(null);
+    showSettingsSaved(
+      language === "mm"
+        ? `Connection #${savedIndex + 1} ကို သိမ်းဆည်းပြီးပါပြီ။ "နောက်တစ်ခု ထပ်ထည့်ရန်" ကို နှိပ်ပါ။`
+        : `Connection #${savedIndex + 1} saved. Click "Add another" to add the next one.`
+    );
+  };
+
+  const handleRemoveConnection = (id: string) => {
+    const next = openRouterConnections.filter((connection) => connection.id !== id);
+    persistOpenRouterConnections(next);
+    if (connectionForm?.id === id) {
+      closeConnectionForm();
+    }
+    setTestResult(null);
+    showSettingsSaved(
+      language === "mm" ? "Connection ကို ဖျက်ပြီးပါပြီ။" : "Connection removed."
+    );
+  };
+
   const hasUnsavedApiChanges =
     draftApiProvider !== apiProvider ||
     draftGeminiApiKey !== geminiApiKey ||
-    draftOpenRouterApiKey !== openRouterApiKey ||
     draftRememberApiKey !== rememberApiKey ||
-    (draftApiProvider === "openrouter" &&
-      (draftOpenRouterEndpoint !== openRouterEndpoint || draftOpenRouterModel !== openRouterModel));
+    connectionForm !== null;
 
-  const handleSaveApiSettings = (selectedModel?: string) => {
-    const cleanedEndpoint =
-      draftOpenRouterEndpoint.trim() || "https://openrouter.ai/api/v1/chat/completions";
-    const cleanedModel = (selectedModel ?? draftOpenRouterModel).trim() || DEFAULT_OPENROUTER_MODEL;
-    // Store one key per line so the textarea reads back the same way it was
-    // pasted, and duplicates are dropped before they reach the server.
-    const cleanedOpenRouterKey = splitApiKeys(draftOpenRouterApiKey).join("\n");
+  const handleSaveApiSettings = () => {
+    // If a connection form is still open, finish it first so nothing typed is
+    // lost and the settings never point at an older list.
+    const nextConnections = commitConnectionForm();
+    if (!nextConnections) return;
     const cleanedGeminiKey = splitApiKeys(draftGeminiApiKey)[0] || "";
-    setDraftOpenRouterEndpoint(cleanedEndpoint);
-    setDraftOpenRouterModel(cleanedModel);
     saveSettings({
       apiProvider: draftApiProvider,
       geminiApiKey: cleanedGeminiKey,
-      openRouterApiKey: cleanedOpenRouterKey,
-      openRouterEndpoint: cleanedEndpoint,
-      openRouterModel: cleanedModel,
+      openRouterConnections: nextConnections,
       rememberApiKey: draftRememberApiKey,
     });
     setDraftGeminiApiKey(cleanedGeminiKey);
-    setDraftOpenRouterApiKey(cleanedOpenRouterKey);
-    // Close the picker so OK / Enter visibly finishes the edit instead of
-    // leaving the list open with the saved message somewhere below it.
-    setModelPickerOpen(false);
-    setModelSearch("");
+    closeConnectionForm();
+    setTestResult(null);
     showSettingsSaved(
       language === "mm" ? "API ဆက်တင်ကို သိမ်းဆည်းပြီးပါပြီ။" : "API settings saved."
     );
@@ -1577,19 +1807,37 @@ export default function App() {
   const handleCancelApiSettings = () => {
     setDraftApiProvider(apiProvider);
     setDraftGeminiApiKey(geminiApiKey);
-    setDraftOpenRouterApiKey(openRouterApiKey);
-    setDraftOpenRouterEndpoint(openRouterEndpoint);
-    setDraftOpenRouterModel(openRouterModel);
     setDraftRememberApiKey(rememberApiKey);
+    closeConnectionForm();
+    // Connections save one at a time as soon as their form is submitted; Cancel
+    // only discards the half-filled form, so say so instead of claiming the
+    // whole provider was rolled back.
     setTestResult(null);
-    setModelPickerOpen(false);
-    setModelSearch("");
     showSettingsSaved(
-      language === "mm" ? "ပြင်ဆင်မှုကို ပယ်ဖျက်ပြီး မူလအတိုင်း ပြန်ထားပါပြီ။" : "Changes reverted."
+      language === "mm"
+        ? connectionForm
+          ? "မသိမ်းရသေးသော Connection ကို ပယ်ဖျက်ပြီးပါပြီ။"
+          : "ပြင်ဆင်မှုကို ပယ်ဖျက်ပြီးပါပြီ။"
+        : connectionForm
+        ? "Unfinished connection discarded."
+        : "Changes reverted."
     );
   };
 
   const handleLoadOpenRouterModels = async () => {
+    if (!connectionForm) return;
+    const apiKey = connectionForm.apiKey.trim();
+    const endpoint = connectionForm.endpoint.trim() || DEFAULT_OPENROUTER_ENDPOINT;
+    if (!apiKey) {
+      setTestResult({
+        ok: false,
+        message:
+          language === "mm"
+            ? "Model စာရင်းဖတ်ရန် Custom API Key ကို အရင်ထည့်ပါ။"
+            : "Enter the Custom API Key before loading models.",
+      });
+      return;
+    }
     setModelsLoading(true);
     setTestResult(null);
     try {
@@ -1597,8 +1845,8 @@ export default function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          customApiKey: draftApiKey.trim(),
-          openRouterEndpoint: draftOpenRouterEndpoint,
+          customApiKey: apiKey,
+          openRouterEndpoint: endpoint,
         }),
       });
       const { data, raw } = await readJson(response);
@@ -1607,6 +1855,12 @@ export default function App() {
       const models = Array.isArray(data.models) ? data.models : [];
       setOpenRouterModels(models);
       setModelPickerOpen(models.length > 0);
+      if (models.length === 0) {
+        setTestResult({
+          ok: false,
+          message: language === "mm" ? "ဒီ endpoint တွင် model မရှိပါ။" : "This endpoint returned no models.",
+        });
+      }
     } catch (err: any) {
       setOpenRouterModels([]);
       setModelPickerOpen(false);
@@ -1620,15 +1874,20 @@ export default function App() {
     setTestLoading(true);
     setTestResult(null);
     try {
+      const payload =
+        draftApiProvider === "openrouter"
+          ? {
+              apiProvider: "openrouter",
+              openRouterEntries: serializeOpenRouterConnections(openRouterConnections),
+            }
+          : {
+              apiProvider: "gemini",
+              customApiKey: splitApiKeys(draftGeminiApiKey)[0] || "",
+            };
       const response = await fetch("/api/test-connection", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          apiProvider: draftApiProvider,
-          customApiKey: draftApiKey.trim(),
-          openRouterEndpoint: draftOpenRouterEndpoint,
-          openRouterModel: draftOpenRouterModel,
-        }),
+        body: JSON.stringify(payload),
       });
       const { data, raw } = await readJson(response);
       if (!data) throw new Error(describeBadResponse(response, raw));
@@ -1812,10 +2071,11 @@ export default function App() {
           image,
           text,
           type,
-          customApiKey,
+          customApiKey: apiProvider === "openrouter" ? "" : geminiApiKey,
           apiProvider,
-          openRouterEndpoint,
-          openRouterModel,
+          ...(apiProvider === "openrouter"
+            ? { openRouterEntries: serializeOpenRouterConnections(openRouterConnections) }
+            : {}),
           scanMode,
         }),
         signal: controller.signal,
@@ -1999,10 +2259,11 @@ export default function App() {
         body: JSON.stringify({
           localScanned,
           onlineScanned,
-          customApiKey,
+          customApiKey: apiProvider === "openrouter" ? "" : geminiApiKey,
           apiProvider,
-          openRouterEndpoint,
-          openRouterModel,
+          ...(apiProvider === "openrouter"
+            ? { openRouterEntries: serializeOpenRouterConnections(openRouterConnections) }
+            : {}),
           language,
         }),
       });
@@ -2311,8 +2572,7 @@ export default function App() {
         : teamProviderInfo?.serverOpenRouterConfigured && !geminiApiKey.trim()
           ? "openrouter"
           : apiProvider);
-    const keyForProvider =
-      providerToUse === "openrouter" ? openRouterApiKey.trim() : geminiApiKey.trim();
+    const keyForProvider = providerToUse === "openrouter" ? "" : geminiApiKey.trim();
     setTeamGenerationLoading(true);
     setTeamGenerationError(null);
     setTeamSaveError(null);
@@ -2333,8 +2593,9 @@ export default function App() {
             season: teamListSeason.trim(),
             apiProvider: providerToUse,
             customApiKey: keyForProvider,
-            openRouterEndpoint,
-            openRouterModel,
+            ...(providerToUse === "openrouter"
+              ? { openRouterEntries: serializeOpenRouterConnections(openRouterConnections) }
+              : {}),
           }),
           signal: controller.signal,
         });
@@ -2981,7 +3242,10 @@ export default function App() {
    * The menu shows whether the selected provider actually has a key. Only a
    * masked tail is ever rendered, so nothing usable leaks on screen.
    */
-  const activeKeys = splitApiKeys(apiProvider === "openrouter" ? openRouterApiKey : geminiApiKey);
+  const activeKeys =
+    apiProvider === "openrouter"
+      ? openRouterConnections.map((connection) => connection.apiKey)
+      : splitApiKeys(geminiApiKey);
   const keyActive = activeKeys.length > 0;
   const maskedKey = keyActive
     ? activeKeys.length === 1
@@ -3160,7 +3424,7 @@ export default function App() {
                     const label = providerLabelForError(
                       error,
                       apiProvider,
-                      openRouterModel || DEFAULT_OPENROUTER_MODEL
+                      openRouterConnections[0]?.model || DEFAULT_OPENROUTER_MODEL
                     );
                     return label ? (
                       <p className={`text-[11px] ${isLight ? "text-red-500/80" : "text-red-400/70"}`}>
@@ -5781,78 +6045,23 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div>
-                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                      <label
-                        className={`block text-sm font-medium ${
-                          isLight ? "text-slate-700" : "text-slate-300"
-                        }`}
-                      >
-                        {t("customApiKeyLabel")} ({draftApiProvider === "openrouter" ? "OpenRouter Keys" : "Gemini Key"})
-                      </label>
-                      {draftApiProvider === "openrouter" && (
-                        <span
-                          className={`text-[11px] font-mono px-2 py-0.5 rounded-full border ${
-                            draftApiKeys.length > 0
-                              ? isLight
-                                ? "bg-emerald-50 text-emerald-700 border-emerald-300"
-                                : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
-                              : isLight
-                              ? "bg-slate-100 text-slate-500 border-slate-200"
-                              : "bg-slate-900 text-slate-400 border-slate-700"
+                  {draftApiProvider === "gemini" ? (
+                    <div>
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                        <label
+                          className={`block text-sm font-medium ${
+                            isLight ? "text-slate-700" : "text-slate-300"
                           }`}
                         >
-                          {draftApiKeys.length} {draftApiKeys.length === 1 ? "key" : "keys"}
-                        </span>
-                      )}
-                    </div>
-                    <div className="relative">
-                      {draftApiProvider === "openrouter" ? (
-                        showApiKey ? (
-                          <textarea
-                            rows={Math.min(Math.max(draftApiKeys.length, 3), 8)}
-                            value={draftApiKey}
-                            onChange={(e) => {
-                              setDraftApiKey(e.target.value);
-                              setTestResult(null);
-                            }}
-                            placeholder={"sk-or-v1-...\nsk-or-v1-...\n(one key per line)"}
-                            spellCheck={false}
-                            className={`w-full rounded-xl p-3.5 pr-20 text-sm border font-mono leading-relaxed resize-y transition ${
-                              isLight
-                                ? "bg-slate-50 border-slate-200 text-slate-900"
-                                : "bg-slate-950 border-slate-800 text-slate-100 focus:border-emerald-500"
-                            }`}
-                          />
-                        ) : (
-                          <div
-                            onClick={() => setShowApiKey(true)}
-                            title={language === "mm" ? "Key များကို ပြရန် နှိပ်ပါ" : "Click to show and edit keys"}
-                            className={`w-full min-h-[4.75rem] cursor-text rounded-xl p-3.5 pr-20 text-sm border font-mono leading-relaxed ${
-                              isLight
-                                ? "bg-slate-50 border-slate-200 text-slate-700"
-                                : "bg-slate-950 border-slate-800 text-slate-300"
-                            }`}
-                          >
-                            {draftApiKeys.length === 0 ? (
-                              <span className={isLight ? "text-slate-400" : "text-slate-500"}>
-                                sk-or-v1-... (one key per line)
-                              </span>
-                            ) : (
-                              draftApiKeys.map((key, index) => (
-                                <div key={`${index}-${key.slice(-4)}`} className="truncate">
-                                  #{index + 1} {maskApiKey(key)}
-                                </div>
-                              ))
-                            )}
-                          </div>
-                        )
-                      ) : (
+                          {t("customApiKeyLabel")} (Gemini / Custom Key)
+                        </label>
+                      </div>
+                      <div className="relative">
                         <input
                           type={showApiKey ? "text" : "password"}
-                          value={draftApiKey}
+                          value={draftGeminiApiKey}
                           onChange={(e) => {
-                            setDraftApiKey(e.target.value);
+                            setDraftGeminiApiKey(e.target.value);
                             setTestResult(null);
                           }}
                           placeholder="AIza... (blank = server .env, if enabled)"
@@ -5862,42 +6071,537 @@ export default function App() {
                               : "bg-slate-950 border-slate-800 text-slate-100 focus:border-emerald-500"
                           }`}
                         />
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setShowApiKey(!showApiKey)}
-                        className={`absolute right-2.5 px-2.5 py-1 rounded-lg text-xs font-medium ${
-                          draftApiProvider === "openrouter" ? "top-2.5" : "top-1/2 -translate-y-1/2"
-                        } ${
-                          isLight
-                            ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
-                            : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-                        }`}
-                      >
-                        {showApiKey ? (language === "mm" ? "ဖျောက်" : "Hide") : language === "mm" ? "ပြ" : "Show"}
-                      </button>
-                    </div>
-                    {draftApiProvider === "openrouter" ? (
-                      <div className={`mt-1.5 space-y-1 text-xs leading-relaxed ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-                        <p>
-                          {language === "mm"
-                            ? "Key များစွာကို တစ်ကြောင်းတစ်ခု (သို့မဟုတ် ကော်မာဖြင့်) ထည့်ပါ။ Request တစ်ခုစီ Key အလှည့်ကျ စတင်မည်။"
-                            : "Add one key per line (or comma separated). Each request starts on the next key."}
-                        </p>
-                        <p>
-                          {language === "mm"
-                            ? "Key တစ်ခု quota ကုန် / rate-limit / invalid ဖြစ်ရင် နောက်တစ်ခုကို အလိုအလျောက် ကူးသုံးမည်။"
-                            : "If one key is out of credit, rate limited or invalid, the next one is used automatically."}
-                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setShowApiKey(!showApiKey)}
+                          className={`absolute right-2.5 top-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg text-xs font-medium ${
+                            isLight
+                              ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
+                              : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                          }`}
+                        >
+                          {showApiKey ? (language === "mm" ? "ဖျောက်" : "Hide") : language === "mm" ? "ပြ" : "Show"}
+                        </button>
                       </div>
-                    ) : (
                       <p className={`mt-1.5 text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                         {language === "mm"
                           ? "ကွက်လပ်ထားလျှင် ဆာဗာ .env ထဲက Key ကို သုံးမည် (ဖွင့်ထားလျှင်)။"
                           : "Blank uses the server .env key when enabled."}
                       </p>
-                    )}
-                  </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      <div>
+                        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                          <label
+                            className={`block text-sm font-medium ${
+                              isLight ? "text-slate-700" : "text-slate-300"
+                            }`}
+                          >
+                            {language === "mm"
+                              ? "Custom API Key များ (OpenRouter / Custom)"
+                              : "Custom API Keys (OpenRouter / Custom)"}
+                          </label>
+                          <span
+                            className={`text-[11px] font-mono px-2 py-0.5 rounded-full border ${
+                              openRouterConnections.length > 0
+                                ? isLight
+                                  ? "bg-emerald-50 text-emerald-700 border-emerald-300"
+                                  : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+                                : isLight
+                                ? "bg-slate-100 text-slate-500 border-slate-200"
+                                : "bg-slate-900 text-slate-400 border-slate-700"
+                            }`}
+                          >
+                            {openRouterConnections.length}{" "}
+                            {openRouterConnections.length === 1 ? "connection" : "connections"}
+                          </span>
+                        </div>
+
+                        {openRouterConnections.length === 0 && !connectionForm && (
+                          <div
+                            className={`rounded-xl border border-dashed p-3.5 text-xs leading-relaxed ${
+                              isLight
+                                ? "border-slate-300 bg-slate-50 text-slate-500"
+                                : "border-slate-700 bg-slate-950/40 text-slate-400"
+                            }`}
+                          >
+                            {language === "mm"
+                              ? 'API Key မရှိသေးပါ။ "Connection ထည့်ရန်" ကို နှိပ်ပြီး Custom API Key နှင့် URL ထည့်၍ Model စာရင်းဖတ်ကာ model ရွေးပြီး သိမ်းပါ။ ထပ်ထည့်ချင်သလောက် တစ်ခုချင်းစီ ထပ်ထည့်နိုင်သည်။'
+                              : 'No connections yet. Click "Add connection", enter the Custom API Key + URL, load the model list, pick a model and save it. Repeat for each key you want to add.'}
+                          </div>
+                        )}
+
+                        {openRouterConnections.length > 0 && (
+                          <div className="space-y-2">
+                            {openRouterConnections.map((connection, index) => (
+                              <div
+                                key={connection.id}
+                                className={`rounded-xl border p-3 transition ${
+                                  connectionForm?.id === connection.id
+                                    ? isLight
+                                      ? "border-emerald-400 bg-emerald-50/60"
+                                      : "border-emerald-500/60 bg-emerald-500/5"
+                                    : isLight
+                                    ? "border-slate-200 bg-slate-50"
+                                    : "border-slate-800 bg-slate-950/40"
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span
+                                        className={`text-[11px] font-mono px-1.5 py-0.5 rounded border ${
+                                          isLight
+                                            ? "bg-white border-slate-200 text-slate-600"
+                                            : "bg-slate-900 border-slate-700 text-slate-300"
+                                        }`}
+                                      >
+                                        #{index + 1}
+                                      </span>
+                                      <span
+                                        className={`truncate text-xs font-mono font-semibold ${
+                                          isLight ? "text-slate-800" : "text-slate-100"
+                                        }`}
+                                        title={connection.model}
+                                      >
+                                        {connection.model}
+                                      </span>
+                                    </div>
+                                    <div
+                                      className={`mt-1 truncate text-[11px] font-mono ${
+                                        isLight ? "text-slate-500" : "text-slate-400"
+                                      }`}
+                                    >
+                                      {maskApiKey(connection.apiKey)}
+                                    </div>
+                                    <div
+                                      className={`truncate text-[11px] font-mono ${
+                                        isLight ? "text-slate-500" : "text-slate-400"
+                                      }`}
+                                      title={connection.endpoint}
+                                    >
+                                      {connection.endpoint}
+                                    </div>
+                                  </div>
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditConnectionForm(connection)}
+                                      title={language === "mm" ? "ပြင်ဆင်ရန်" : "Edit connection"}
+                                      aria-label={language === "mm" ? "ပြင်ဆင်ရန်" : "Edit connection"}
+                                      className={`p-1.5 rounded-lg transition ${
+                                        isLight
+                                          ? "text-slate-600 hover:bg-slate-200"
+                                          : "text-slate-300 hover:bg-slate-800"
+                                      }`}
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveConnection(connection.id)}
+                                      title={language === "mm" ? "ဖျက်ရန်" : "Remove connection"}
+                                      aria-label={language === "mm" ? "ဖျက်ရန်" : "Remove connection"}
+                                      className={`p-1.5 rounded-lg transition ${
+                                        isLight
+                                          ? "text-red-500 hover:bg-red-50"
+                                          : "text-red-400 hover:bg-red-500/10"
+                                      }`}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {!connectionForm && openRouterConnections.length < MAX_OPENROUTER_CONNECTIONS && (
+                          <button
+                            type="button"
+                            onClick={openNewConnectionForm}
+                            className={`mt-2.5 h-btn px-btn-x rounded-btn text-sm font-semibold flex items-center gap-2 transition ${
+                              isLight
+                                ? "bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100"
+                                : "bg-emerald-500/10 text-emerald-400 border border-emerald-500/40 hover:bg-emerald-500/20"
+                            }`}
+                          >
+                            <Plus className="w-4 h-4" />
+                            {openRouterConnections.length === 0
+                              ? language === "mm"
+                                ? "Connection ထည့်ရန်"
+                                : "Add connection"
+                              : language === "mm"
+                              ? "နောက်တစ်ခု ထပ်ထည့်ရန်"
+                              : "Add another connection"}
+                          </button>
+                        )}
+
+                        <div
+                          className={`mt-2 space-y-1 text-xs leading-relaxed ${
+                            isLight ? "text-slate-500" : "text-slate-400"
+                          }`}
+                        >
+                          <p>
+                            {language === "mm"
+                              ? "တစ်ခုချင်းစီ Custom API Key + URL ထည့်ပြီး Model စာရင်းဖတ်ကာ model ရွေး၍ သိမ်းပါ။"
+                              : "Add each connection one at a time: Custom API Key + URL, load the model list, pick a model and save."}
+                          </p>
+                          <p>
+                            {language === "mm"
+                              ? "Request တစ်ခုစီ Connection အလှည့်ကျ စတင်မည်။ Key တစ်ခု quota ကုန် / rate-limit / invalid ဖြစ်ရင် နောက်တစ်ခုကို အလိုအလျောက် ကူးသုံးမည်။"
+                              : "Each request starts on the next connection. If one key is out of credit, rate limited or invalid, the next connection is used automatically."}
+                          </p>
+                        </div>
+                      </div>
+
+                      {connectionForm && (
+                        <div
+                          className={`space-y-3 rounded-xl border p-3.5 ${
+                            isLight
+                              ? "border-emerald-300 bg-emerald-50/40"
+                              : "border-emerald-500/40 bg-emerald-500/5"
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <span
+                                className={`block text-sm font-semibold ${
+                                  isLight ? "text-slate-800" : "text-slate-100"
+                                }`}
+                              >
+                                {connectionForm.id
+                                  ? language === "mm"
+                                    ? "Connection ပြင်ဆင်ရန်"
+                                    : "Edit connection"
+                                  : language === "mm"
+                                  ? `Connection #${openRouterConnections.length + 1} အသစ်`
+                                  : `New connection #${openRouterConnections.length + 1}`}
+                              </span>
+                              <span
+                                className={`block text-[11px] ${
+                                  isLight ? "text-slate-500" : "text-slate-400"
+                                }`}
+                              >
+                                {language === "mm"
+                                  ? "Custom API Key → URL → Model စာရင်းဖတ် → Model ရွေး → သိမ်းမည်"
+                                  : "Custom API Key → URL → load models → pick a model → Save"}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={closeConnectionForm}
+                              aria-label={language === "mm" ? "မသိမ်းတော့ပါ" : "Close"}
+                              className={`p-1 rounded-lg ${
+                                isLight
+                                  ? "text-slate-500 hover:bg-slate-200"
+                                  : "text-slate-400 hover:bg-slate-800"
+                              }`}
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </div>
+
+                          <div>
+                            <label
+                              className={`block text-xs font-semibold mb-1 ${
+                                isLight ? "text-slate-700" : "text-slate-300"
+                              }`}
+                            >
+                              Custom API Key
+                            </label>
+                            <div className="relative">
+                              <input
+                                type={showApiKey ? "text" : "password"}
+                                value={connectionForm.apiKey}
+                                onChange={(e) => updateConnectionForm({ apiKey: e.target.value })}
+                                placeholder="sk-or-v1-..."
+                                spellCheck={false}
+                                autoComplete="off"
+                                className={`w-full rounded-xl p-3 pr-16 text-sm border font-mono transition ${
+                                  isLight
+                                    ? "bg-white border-slate-200 text-slate-900"
+                                    : "bg-slate-950 border-slate-800 text-slate-100 focus:border-emerald-500"
+                                }`}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowApiKey(!showApiKey)}
+                                className={`absolute right-2 top-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg text-xs font-medium ${
+                                  isLight
+                                    ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
+                                    : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                                }`}
+                              >
+                                {showApiKey
+                                  ? language === "mm"
+                                    ? "ဖျောက်"
+                                    : "Hide"
+                                  : language === "mm"
+                                  ? "ပြ"
+                                  : "Show"}
+                              </button>
+                            </div>
+                          </div>
+
+                          <div>
+                            <label
+                              className={`block text-xs font-semibold mb-1 ${
+                                isLight ? "text-slate-700" : "text-slate-300"
+                              }`}
+                            >
+                              OpenRouter / Custom Endpoint URL
+                            </label>
+                            <input
+                              type="url"
+                              value={connectionForm.endpoint}
+                              onChange={(e) => updateConnectionForm({ endpoint: e.target.value })}
+                              placeholder={DEFAULT_OPENROUTER_ENDPOINT}
+                              spellCheck={false}
+                              className={`w-full rounded-xl p-3 text-sm border font-mono transition ${
+                                isLight
+                                  ? "bg-white border-slate-200 text-slate-900"
+                                  : "bg-slate-950 border-slate-800 text-slate-100 focus:border-emerald-500"
+                              }`}
+                            />
+                            <p
+                              className={`mt-1 text-[11px] ${
+                                isLight ? "text-slate-500" : "text-slate-400"
+                              }`}
+                            >
+                              {language === "mm"
+                                ? "Default: https://openrouter.ai/api/v1/chat/completions (တခြား OpenAI-compatible URL လည်း ထည့်နိုင်သည်)"
+                                : "Default: https://openrouter.ai/api/v1/chat/completions (supports OpenAI-compatible endpoints)"}
+                            </p>
+                          </div>
+
+                          <div>
+                            <label
+                              className={`block text-xs font-semibold mb-1 ${
+                                isLight ? "text-slate-700" : "text-slate-300"
+                              }`}
+                            >
+                              Model ID
+                            </label>
+                            <input
+                              type="text"
+                              value={connectionForm.model}
+                              onChange={(e) => updateConnectionForm({ model: e.target.value })}
+                              placeholder={DEFAULT_OPENROUTER_MODEL}
+                              spellCheck={false}
+                              className={`w-full rounded-xl p-3 text-sm border font-mono transition ${
+                                isLight
+                                  ? "bg-white border-slate-200 text-slate-900"
+                                  : "bg-slate-950 border-slate-800 text-slate-100 focus:border-emerald-500"
+                              }`}
+                            />
+                            <div className="mt-2 flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={handleLoadOpenRouterModels}
+                                disabled={modelsLoading || !connectionForm.apiKey.trim()}
+                                className={`h-btn px-btn-x rounded-btn text-sm font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed ${
+                                  isLight
+                                    ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
+                                    : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                                }`}
+                              >
+                                {modelsLoading
+                                  ? language === "mm"
+                                    ? "ဖတ်နေသည်..."
+                                    : "Loading..."
+                                  : language === "mm"
+                                  ? "Model စာရင်း ဖတ်မည်"
+                                  : "Load available models"}
+                              </button>
+                              {openRouterModels.length > 0 && !modelPickerOpen && (
+                                <button
+                                  type="button"
+                                  onClick={() => setModelPickerOpen(true)}
+                                  className={`h-btn px-btn-x rounded-btn text-sm font-semibold transition ${
+                                    isLight
+                                      ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
+                                      : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                                  }`}
+                                >
+                                  {language === "mm" ? "Model စာရင်း ပြန်ဖွင့်" : "Show models"}
+                                </button>
+                              )}
+                            </div>
+                            <p
+                              className={`mt-1.5 text-[11px] leading-relaxed ${
+                                isLight ? "text-slate-500" : "text-slate-400"
+                              }`}
+                            >
+                              {language === "mm"
+                                ? "ဥပမာ: google/gemini-3.8-flash, openai/gpt-4o-mini, anthropic/claude-sonnet-4.6 — ပုံ Scan အတွက် (image) အမှတ်အသားပါသော model ရွေးပါ"
+                                : "e.g. google/gemini-3.8-flash, openai/gpt-4o-mini, anthropic/claude-sonnet-4.6 — pick an (image) model for image scans"}
+                            </p>
+                            {openRouterModels.length > 0 && modelPickerOpen && (
+                              <div
+                                className={`mt-2 rounded-xl border overflow-hidden ${
+                                  isLight
+                                    ? "bg-white border-slate-200"
+                                    : "bg-slate-950 border-slate-800"
+                                }`}
+                              >
+                                <div
+                                  className={`flex flex-wrap items-center gap-2 p-2 border-b ${
+                                    isLight ? "border-slate-200" : "border-slate-800"
+                                  }`}
+                                >
+                                  <div className="relative flex-1 min-w-[180px]">
+                                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+                                    <input
+                                      type="text"
+                                      value={modelSearch}
+                                      onChange={(e) => setModelSearch(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                          e.preventDefault();
+                                          const query = e.currentTarget.value.trim().toLowerCase();
+                                          const firstMatch = query
+                                            ? openRouterModels.find(
+                                                (m) =>
+                                                  (!modelVisionOnly || m.vision) &&
+                                                  (m.id.toLowerCase().includes(query) ||
+                                                    m.name.toLowerCase().includes(query))
+                                              )
+                                            : filteredOpenRouterModels[0];
+                                          if (firstMatch) {
+                                            updateConnectionForm({ model: firstMatch.id });
+                                            setModelPickerOpen(false);
+                                          }
+                                        }
+                                      }}
+                                      placeholder={
+                                        language === "mm" ? "Model ရှာရန်..." : "Search models..."
+                                      }
+                                      className={`w-full rounded-lg pl-9 pr-3 py-2 text-sm border font-mono outline-none ${
+                                        isLight
+                                          ? "bg-slate-50 border-slate-200 text-slate-900"
+                                          : "bg-slate-900 border-slate-800 text-slate-100"
+                                      }`}
+                                    />
+                                  </div>
+                                  <div
+                                    className={`inline-flex rounded-lg p-0.5 border text-xs font-semibold ${
+                                      isLight
+                                        ? "bg-slate-100 border-slate-200"
+                                        : "bg-slate-900 border-slate-800"
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => setModelVisionOnly(false)}
+                                      className={`px-2.5 py-1 rounded-md transition ${
+                                        !modelVisionOnly
+                                          ? "bg-emerald-500 text-slate-950"
+                                          : isLight
+                                          ? "text-slate-600 hover:text-slate-900"
+                                          : "text-slate-400 hover:text-slate-200"
+                                      }`}
+                                    >
+                                      {language === "mm" ? "အားလုံး" : "All"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setModelVisionOnly(true)}
+                                      className={`px-2.5 py-1 rounded-md transition ${
+                                        modelVisionOnly
+                                          ? "bg-sky-500 text-slate-950"
+                                          : isLight
+                                          ? "text-slate-600 hover:text-slate-900"
+                                          : "text-slate-400 hover:text-slate-200"
+                                      }`}
+                                    >
+                                      image only
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className="model-picker-list max-h-60 overflow-y-auto p-1">
+                                  {filteredOpenRouterModels.length === 0 ? (
+                                    <p className="px-3 py-2 text-sm text-slate-400">
+                                      {language === "mm" ? "ရှာတွေ့သော Model မရှိပါ" : "No models found"}
+                                    </p>
+                                  ) : (
+                                    filteredOpenRouterModels.map((m) => {
+                                      const selected = m.id === connectionForm.model;
+                                      return (
+                                        <button
+                                          key={m.id}
+                                          type="button"
+                                          title={m.name}
+                                          onClick={() => {
+                                            updateConnectionForm({ model: m.id });
+                                            setModelPickerOpen(false);
+                                          }}
+                                          onKeyDown={(e) => {
+                                            if (e.key === "Enter") {
+                                              e.preventDefault();
+                                              updateConnectionForm({ model: m.id });
+                                              setModelPickerOpen(false);
+                                            }
+                                          }}
+                                          className={`w-full flex items-center justify-between gap-2 text-left px-3 py-2 rounded-lg text-sm font-mono transition ${
+                                            selected
+                                              ? isLight
+                                                ? "bg-emerald-100 text-emerald-800"
+                                                : "bg-emerald-500/15 text-emerald-300"
+                                              : isLight
+                                              ? "text-slate-700 hover:bg-slate-200"
+                                              : "text-slate-300 hover:bg-slate-800"
+                                          }`}
+                                        >
+                                          <span className="truncate">{m.id}</span>
+                                          {m.vision && (
+                                            <span className="shrink-0 text-xs font-sans px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-500">
+                                              image
+                                            </span>
+                                          )}
+                                        </button>
+                                      );
+                                    })
+                                  )}
+                                </div>
+                                <div
+                                  className={`px-3 py-1.5 border-t text-xs text-slate-400 font-mono ${
+                                    isLight ? "border-slate-200" : "border-slate-800"
+                                  }`}
+                                >
+                                  {filteredOpenRouterModels.length} / {openRouterModels.length}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-end gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={closeConnectionForm}
+                              className={`h-btn px-btn-x rounded-btn text-sm font-semibold transition ${
+                                isLight
+                                  ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
+                                  : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                              }`}
+                            >
+                              {language === "mm" ? "မသိမ်းတော့ပါ" : "Cancel"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleSaveConnection}
+                              disabled={!connectionForm.apiKey.trim() || !connectionForm.model.trim()}
+                              className="h-btn px-btn-x rounded-btn text-sm font-bold bg-emerald-500 text-slate-950 hover:bg-emerald-400 shadow-md shadow-emerald-500/20 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              {language === "mm" ? "သိမ်းမည်" : "Save connection"}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <label
                     className={`flex items-start gap-2.5 cursor-pointer select-none rounded-xl border p-3 ${
@@ -5932,203 +6636,6 @@ export default function App() {
                     </span>
                   </label>
 
-                  {draftApiProvider === "openrouter" && (
-                    <div className="space-y-4 pt-1">
-                      <div>
-                        <label
-                          className={`block text-sm font-medium mb-1.5 ${
-                            isLight ? "text-slate-700" : "text-slate-300"
-                          }`}
-                        >
-                          {language === "mm"
-                            ? "OpenRouter / Custom Endpoint URL"
-                            : "OpenRouter / Custom Endpoint URL"}
-                        </label>
-                        <input
-                          type="url"
-                          value={draftOpenRouterEndpoint}
-                          onChange={(e) => {
-                            setDraftOpenRouterEndpoint(e.target.value);
-                            setTestResult(null);
-                          }}
-                          placeholder="https://openrouter.ai/api/v1/chat/completions"
-                          className={`w-full rounded-xl p-3.5 text-sm border font-mono transition ${
-                            isLight
-                              ? "bg-slate-50 border-slate-200 text-slate-900"
-                              : "bg-slate-950 border-slate-800 text-slate-100 focus:border-emerald-500"
-                          }`}
-                        />
-                        <p className={`mt-1 text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-                          {language === "mm"
-                            ? "Default: https://openrouter.ai/api/v1/chat/completions (တခြား OpenAI-compatible URL လည်း ထည့်နိုင်သည်)"
-                            : "Default: https://openrouter.ai/api/v1/chat/completions (supports OpenAI-compatible endpoints)"}
-                        </p>
-                      </div>
-
-                      <div>
-                        <label
-                          className={`block text-sm font-medium mb-1.5 ${
-                            isLight ? "text-slate-700" : "text-slate-300"
-                          }`}
-                        >
-                          Model ID
-                        </label>
-                        <input
-                          type="text"
-                          value={draftOpenRouterModel}
-                          onChange={(e) => {
-                            setDraftOpenRouterModel(e.target.value);
-                            setTestResult(null);
-                          }}
-                          placeholder={DEFAULT_OPENROUTER_MODEL}
-                          className={`w-full rounded-xl p-3.5 text-sm border font-mono transition ${
-                            isLight
-                              ? "bg-slate-50 border-slate-200 text-slate-900"
-                              : "bg-slate-950 border-slate-800 text-slate-100 focus:border-emerald-500"
-                          }`}
-                        />
-                        <p className={`mt-1 text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-                          {language === "mm"
-                            ? "ဥပမာ: google/gemini-3.8-flash, openai/gpt-4o-mini, anthropic/claude-sonnet-4.6 — ပုံ Scan အတွက် (image) အမှတ်အသားပါသော model ရွေးပါ (အသင်းအမည်စာရင်းနှင့် Compare အတွက် model အားလုံး သုံးနိုင်သည်)"
-                            : "e.g. google/gemini-3.8-flash, openai/gpt-4o-mini, anthropic/claude-sonnet-4.6 — pick (image) models for image scans; all models work for Team Names & Compare"}
-                        </p>
-                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={handleLoadOpenRouterModels}
-                            disabled={modelsLoading}
-                            className={`h-btn px-btn-x rounded-btn text-sm font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed ${
-                              isLight
-                                ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
-                                : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-                            }`}
-                          >
-                            {modelsLoading
-                              ? language === "mm" ? "ဖတ်နေသည်..." : "Loading..."
-                              : language === "mm" ? "Model စာရင်း ဖတ်မည်" : "Load available models"}
-                          </button>
-                          {openRouterModels.length > 0 && modelPickerOpen && (
-                            <div
-                              className={`basis-full rounded-xl border overflow-hidden ${
-                                isLight ? "bg-slate-50 border-slate-200" : "bg-slate-950 border-slate-800"
-                              }`}
-                            >
-                              <div className={`flex flex-wrap items-center gap-2 p-2 border-b ${isLight ? "border-slate-200" : "border-slate-800"}`}>
-                                <div className="relative flex-1 min-w-[180px]">
-                                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-                                  <input
-                                    type="text"
-                                    value={modelSearch}
-                                    onChange={(e) => setModelSearch(e.target.value)}
-                                    onKeyDown={(e) => {
-                                      if (e.key === "Enter") {
-                                        e.preventDefault();
-                                        const query = e.currentTarget.value.trim().toLowerCase();
-                                        const firstMatch = query
-                                          ? openRouterModels.find(
-                                              (m) =>
-                                                (!modelVisionOnly || m.vision) &&
-                                                (m.id.toLowerCase().includes(query) || m.name.toLowerCase().includes(query))
-                                            )
-                                          : undefined;
-                                        handleSaveApiSettings(firstMatch?.id);
-                                      }
-                                    }}
-                                    placeholder={language === "mm" ? "Model ရှာရန်..." : "Search models..."}
-                                    className={`w-full rounded-lg pl-9 pr-3 py-2 text-sm border font-mono outline-none ${
-                                      isLight
-                                        ? "bg-white border-slate-200 text-slate-900"
-                                        : "bg-slate-900 border-slate-800 text-slate-100"
-                                    }`}
-                                  />
-                                </div>
-                                <div className={`inline-flex rounded-lg p-0.5 border text-xs font-semibold ${isLight ? "bg-slate-100 border-slate-200" : "bg-slate-900 border-slate-800"}`}>
-                                  <button
-                                    type="button"
-                                    onClick={() => setModelVisionOnly(false)}
-                                    className={`px-2.5 py-1 rounded-md transition ${
-                                      !modelVisionOnly
-                                        ? "bg-emerald-500 text-slate-950"
-                                        : isLight
-                                          ? "text-slate-600 hover:text-slate-900"
-                                          : "text-slate-400 hover:text-slate-200"
-                                    }`}
-                                  >
-                                    {language === "mm" ? "အားလုံး" : "All"}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setModelVisionOnly(true)}
-                                    className={`px-2.5 py-1 rounded-md transition ${
-                                      modelVisionOnly
-                                        ? "bg-sky-500 text-slate-950"
-                                        : isLight
-                                          ? "text-slate-600 hover:text-slate-900"
-                                          : "text-slate-400 hover:text-slate-200"
-                                    }`}
-                                  >
-                                    image only
-                                  </button>
-                                </div>
-                              </div>
-                              <div className="model-picker-list max-h-60 overflow-y-auto p-1">
-                                {filteredOpenRouterModels.length === 0 ? (
-                                  <p className="px-3 py-2 text-sm text-slate-400">
-                                    {language === "mm" ? "ရှာတွေ့သော Model မရှိပါ" : "No models found"}
-                                  </p>
-                                ) : (
-                                  filteredOpenRouterModels.map((m) => {
-                                    const selected = m.id === draftOpenRouterModel;
-                                    return (
-                                      <button
-                                        key={m.id}
-                                        type="button"
-                                        title={m.name}
-                                        onClick={(e) => {
-                                          setDraftOpenRouterModel(m.id);
-                                          setTestResult(null);
-                                          // Keep Enter working on the row the
-                                          // user just clicked, even in browsers
-                                          // that do not focus buttons on click.
-                                          e.currentTarget.focus();
-                                        }}
-                                        onKeyDown={(e) => {
-                                          if (e.key === "Enter") {
-                                            e.preventDefault();
-                                            setDraftOpenRouterModel(m.id);
-                                            setTestResult(null);
-                                            handleSaveApiSettings(m.id);
-                                          }
-                                        }}
-                                        className={`w-full flex items-center justify-between gap-2 text-left px-3 py-2 rounded-lg text-sm font-mono transition ${
-                                          selected
-                                            ? isLight
-                                              ? "bg-emerald-100 text-emerald-800"
-                                              : "bg-emerald-500/15 text-emerald-300"
-                                            : isLight
-                                              ? "text-slate-700 hover:bg-slate-200"
-                                              : "text-slate-300 hover:bg-slate-800"
-                                        }`}
-                                      >
-                                        <span className="truncate">{m.id}</span>
-                                        {m.vision && (
-                                          <span className="shrink-0 text-xs font-sans px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-500">image</span>
-                                        )}
-                                      </button>
-                                    );
-                                  })
-                                )}
-                              </div>
-                              <div className={`px-3 py-1.5 border-t text-xs text-slate-400 font-mono ${isLight ? "border-slate-200" : "border-slate-800"}`}>
-                                {filteredOpenRouterModels.length} / {openRouterModels.length}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
                   {testResult && (
                     <div
                       className={`text-xs px-3 py-2 rounded-xl border font-medium ${
@@ -6141,14 +6648,17 @@ export default function App() {
                         {testResult.ok ? "✓ " : "✕ "}
                         {testResult.ok ? testResult.message : friendlyErrorText(testResult.message)}
                       </div>
-                      {testResult.keys && testResult.keys.length > 1 && (
+                      {testResult.keys && testResult.keys.length > 0 && (
                         <div className="mt-1.5 space-y-0.5 font-mono text-[11px] font-normal opacity-90">
                           {testResult.keys.map((key) => (
                             <div key={key.index} className="flex items-start gap-1.5">
                               <span className={key.ok ? "text-emerald-500" : "text-red-400"}>
                                 {key.ok ? "✓" : "✕"}
                               </span>
-                              <span className="shrink-0">#{key.index}</span>
+                              <span className="shrink-0">
+                                #{key.index}
+                                {key.model ? ` · ${key.model}` : ""}
+                              </span>
                               <span className="min-w-0 break-words">{key.message}</span>
                             </div>
                           ))}

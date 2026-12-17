@@ -21,7 +21,7 @@ import {
   checkDistributedRateLimit,
   resolveKvConfig,
 } from "./lib/runtime-store.ts";
-import { ApiKeyPool, parseApiKeyList } from "./lib/api-keys.ts";
+import { ApiKeyPool, keyFingerprint, parseApiKeyList } from "./lib/api-keys.ts";
 
 const Type = {
   STRING: "STRING",
@@ -130,10 +130,11 @@ function resolveOpenRouterKeys(customApiKey?: unknown): string[] {
   return parseApiKeyList([process.env.OPENROUTER_API_KEYS, process.env.OPENROUTER_API_KEY]);
 }
 
-// Key-pool rotation. Module state lives for one serverless instance, which is
-// enough to spread requests across the keys a browser sends; a cold start only
-// restarts the rotation. A one-key setup behaves exactly as before.
+// Round-robin state. Module state lives for one serverless instance, which is
+// enough to spread requests across the connections a browser sends; a cold
+// start only restarts the rotation. A one-connection setup behaves as before.
 const openRouterKeyPool = new ApiKeyPool();
+const openRouterConnectionPool = new ApiKeyPool();
 
 function resolveOpenRouterModel(customModel?: string): string {
   return (customModel || process.env.OPENROUTER_MODEL || "").trim() || DEFAULT_OPENROUTER_MODEL;
@@ -169,6 +170,72 @@ function resolveOpenRouterEndpoint(customEndpoint?: string): string {
   } catch {
     throw badRequestError("Invalid OpenRouter / OpenAI-compatible Endpoint URL.");
   }
+}
+
+type OpenRouterConnection = {
+  key: string;
+  endpoint: string;
+  model: string;
+};
+
+const MAX_OPENROUTER_CONNECTIONS = 20;
+
+function openRouterConnectionIdentity(connection: OpenRouterConnection): string {
+  return `${keyFingerprint(connection.key)}|${connection.endpoint}|${connection.model}`;
+}
+
+/**
+ * OpenRouter connections the request may use, in saved order.
+ *
+ * New clients send `openRouterEntries: [{ apiKey, endpoint, model }]`, one
+ * entry per saved connection. Legacy payloads (`customApiKey` + one endpoint +
+ * one model) are still accepted, and server env keys are the last fallback.
+ */
+function resolveOpenRouterConnections(body: any): OpenRouterConnection[] {
+  const connections: OpenRouterConnection[] = [];
+  const seen = new Set<string>();
+  const add = (rawKey: unknown, rawEndpoint: unknown, rawModel: unknown) => {
+    if (connections.length >= MAX_OPENROUTER_CONNECTIONS) return;
+    const key = parseApiKeyList(rawKey)[0] || "";
+    if (!key) return;
+    const endpoint = resolveOpenRouterEndpoint(
+      typeof rawEndpoint === "string" && rawEndpoint.trim() ? rawEndpoint : undefined
+    );
+    const model = resolveOpenRouterModel(
+      typeof rawModel === "string" && rawModel.trim() ? rawModel : undefined
+    );
+    const identity = `${keyFingerprint(key)}|${endpoint}|${model}`;
+    if (seen.has(identity)) return;
+    seen.add(identity);
+    connections.push({ key, endpoint, model });
+  };
+
+  if (Array.isArray(body?.openRouterEntries)) {
+    for (const raw of body.openRouterEntries) {
+      if (!raw || typeof raw !== "object") continue;
+      const item = raw as Record<string, unknown>;
+      add(
+        item.apiKey ?? item.key ?? item.customApiKey,
+        item.endpoint ?? item.openRouterEndpoint ?? item.url,
+        item.model ?? item.openRouterModel
+      );
+    }
+  }
+  if (connections.length > 0) return connections;
+
+  // Legacy single-endpoint payload: customApiKey may be a list of keys and
+  // endpoint/model apply to every one of them.
+  for (const key of parseApiKeyList(body?.customApiKey)) {
+    add(key, body?.openRouterEndpoint, body?.openRouterModel);
+  }
+  if (connections.length > 0) return connections;
+
+  if (serverApiKeysAllowed()) {
+    for (const key of parseApiKeyList([process.env.OPENROUTER_API_KEYS, process.env.OPENROUTER_API_KEY])) {
+      add(key, undefined, undefined);
+    }
+  }
+  return connections;
 }
 
 function ipv4ToInt(address: string): number | null {
@@ -819,36 +886,6 @@ function extractOpenRouterContent(data: any): string {
   return "";
 }
 
-/** OpenRouter model chains. Free chains are tried first for the free tier. */
-const OPENROUTER_FREE_FALLBACKS = [
-  "openrouter/free",
-  "google/gemma-3-27b-it:free",
-  "qwen/qwen2.5-vl-72b-instruct:free",
-  "meta-llama/llama-3.2-11b-vision-instruct:free",
-];
-const OPENROUTER_PAID_FALLBACKS = [
-  "google/gemini-2.5-flash",
-  "openai/gpt-4o-mini",
-  "anthropic/claude-3.5-sonnet",
-];
-
-/**
- * Models to try, in order: the chosen one, then the other models of the same
- * price class. A free model that queues for a minute can be up while another
- * free model answers in three seconds; trying it is what the timeout message
- * has always told the user to do by hand.
- */
-function getOpenRouterModelChain(selected: string): string[] {
-  const primary = String(selected || "").trim() || DEFAULT_OPENROUTER_MODEL;
-  const free = isFreeOpenRouterModel(primary);
-  const fallbacks = free ? OPENROUTER_FREE_FALLBACKS : OPENROUTER_PAID_FALLBACKS;
-  const chain: string[] = [primary];
-  for (const model of fallbacks) {
-    if (!chain.includes(model)) chain.push(model);
-  }
-  return chain.slice(0, 4);
-}
-
 const OPENROUTER_RETRYABLE_STATUS = new Set([408, 409, 425, 429, 502, 503, 504]);
 
 function describeOpenRouterTimeout(model: string, timeoutMs: number): string {
@@ -969,16 +1006,14 @@ async function callOpenRouterModel(opts: {
 }
 
 async function callOpenRouter(
-  apiKey: string | string[],
+  connections: OpenRouterConnection[],
   messages: Array<{ role: string; content: any }>,
-  model = DEFAULT_OPENROUTER_MODEL,
-  endpointUrl = DEFAULT_OPENROUTER_ENDPOINT,
   reasoningEffort: "low" | "medium" | "high" = "low",
   options: { timeoutMs?: number; totalBudgetMs?: number; jsonMode?: boolean } = {}
 ): Promise<string> {
-  const targetUrl = resolveOpenRouterEndpoint(endpointUrl);
-  await assertSafeEndpoint(targetUrl);
-  const selectedModel = resolveOpenRouterModel(model);
+  if (!Array.isArray(connections) || connections.length === 0) {
+    throw badRequestError("OpenRouter API Key မရှိသေးပါ။ Key ထည့်ပါ။");
+  }
 
   const configuredMaxTokens = Number(process.env.OPENROUTER_MAX_TOKENS || 16000);
   const maxTokens = Number.isFinite(configuredMaxTokens) && configuredMaxTokens > 0 ? configuredMaxTokens : 16000;
@@ -993,108 +1028,84 @@ async function callOpenRouter(
     : null;
   const effectiveEffort = effortOverride || reasoningEffort;
 
-  const chain = getOpenRouterModelChain(selectedModel);
-  const apiKeys = openRouterKeyPool.order(parseApiKeyList(apiKey));
-  if (apiKeys.length === 0) {
-    throw badRequestError("OpenRouter API Key မရှိသေးပါ။ Key ထည့်ပါ။");
-  }
   const hasImage = messages.some((message) =>
     Array.isArray(message.content) && message.content.some((part: any) => part?.type === "image_url")
   );
+
+  // Each request starts on the next saved connection (round-robin). A
+  // connection whose key recently failed for account reasons is moved behind
+  // the healthy ones until its cooldown expires.
+  const ordered = openRouterConnectionPool.orderBy(connections, openRouterConnectionIdentity);
   const startedAt = Date.now();
   const tried: string[] = [];
   let lastError: any = null;
 
-  for (let index = 0; index < chain.length; index += 1) {
-    const model = chain[index];
-    if (hasImage && index > 0 && !modelAcceptsImages(model)) {
-      console.warn(`[openrouter] skipping ${model}: text-only model, the request has an image`);
+  // One connection is one key + endpoint + model bundle. When it fails for any
+  // reason — out of credit, rate limited, invalid key, model missing, timeout —
+  // the next saved connection is tried automatically.
+  for (let index = 0; index < ordered.length; index += 1) {
+    const connection = ordered[index];
+    if (hasImage && !modelAcceptsImages(connection.model)) {
+      console.warn(
+        `[openrouter] skipping connection #${index + 1}: ${connection.model} is text-only, the request has an image`
+      );
       continue;
     }
     const remaining = totalBudgetMs - (Date.now() - startedAt);
     if (remaining < 3000) break;
-    tried.push(model);
+    tried.push(connection.model);
     const initialDisableReasoning =
       reasoningOverride === "off" || reasoningOverride === "false" || reasoningOverride === "0"
         ? true
         : effortOverride
         ? false
-        : isFreeOpenRouterModel(model) || effectiveEffort === "low";
+        : isFreeOpenRouterModel(connection.model) || effectiveEffort === "low";
 
-    // Walk the key pool for this model. A rejected key (invalid, out of credit,
-    // rate limited) is swapped for the next one without changing the model; a
-    // model-level failure moves on to the next model in the chain.
-    let tryNextModel = false;
-    for (let keyIndex = 0; keyIndex < apiKeys.length; keyIndex += 1) {
-      const key = apiKeys[keyIndex];
-      const left = totalBudgetMs - (Date.now() - startedAt);
-      if (left < 3000) break;
-      const timeoutMs = Math.min(callTimeoutMs, left);
-      try {
-        const content = await callOpenRouterModel({
-          apiKey: key,
-          messages,
-          model,
-          targetUrl,
-          maxTokens,
-          timeoutMs,
-          initialDisableReasoning,
-          effectiveEffort,
-          jsonMode: options.jsonMode ?? true,
-        });
-        if (model !== chain[0] || keyIndex > 0) {
-          console.log(
-            `[openrouter] answered by ${model} with key #${keyIndex + 1}/${apiKeys.length} after ${Date.now() - startedAt}ms`
-          );
-        }
-        return content;
-      } catch (err: any) {
-        lastError = err;
-        if (err?.fatal) {
-          tryNextModel = false;
-          break;
-        }
-        const status = Number(err?.status);
-        // These failures belong to one account's quota, not to the model.
-        const keyLevelFailure = status === 401 || status === 402 || status === 403 || status === 429;
-        const imageRejected =
-          hasImage &&
-          /image|vision|multimodal|does not support/i.test(String(err?.message || ""));
-        if (keyLevelFailure) {
-          openRouterKeyPool.noteFailure(key, status);
-          if (keyIndex < apiKeys.length - 1) {
-            console.warn(
-              `[openrouter] key #${keyIndex + 1} rejected (HTTP ${status || "?"}) for ${model}; trying key #${keyIndex + 2}`
-            );
-            continue;
-          }
-          tryNextModel = true;
-          if (index < chain.length - 1) {
-            console.warn(
-              `[openrouter] all ${apiKeys.length} key(s) rejected for ${model}; trying ${chain[index + 1]}`
-            );
-          }
-          break;
-        }
-        const retryable = status === 504 || status === 404 || err?.retryable === true || imageRejected;
-        if (!retryable) {
-          tryNextModel = false;
-          break;
-        }
-        tryNextModel = true;
-        if (index < chain.length - 1) {
-          console.warn(
-            `[openrouter] ${model} failed after ${Date.now() - startedAt}ms (${String(err?.message || err).slice(0, 120)}); trying ${chain[index + 1]}`
-          );
-        }
-        break;
+    try {
+      await assertSafeEndpoint(connection.endpoint);
+      const content = await callOpenRouterModel({
+        apiKey: connection.key,
+        messages,
+        model: connection.model,
+        targetUrl: connection.endpoint,
+        maxTokens,
+        timeoutMs: Math.min(callTimeoutMs, remaining),
+        initialDisableReasoning,
+        effectiveEffort,
+        jsonMode: options.jsonMode ?? true,
+      });
+      if (index > 0) {
+        console.log(
+          `[openrouter] answered by connection #${index + 1}/${ordered.length} (${connection.model}) after ${Date.now() - startedAt}ms`
+        );
+      }
+      return content;
+    } catch (err: any) {
+      lastError = err;
+      const status = Number(err?.status);
+      // These failures belong to one account's quota/credentials, not to the
+      // whole pool, so cool that connection down before trying the next one.
+      const keyLevelFailure = status === 401 || status === 402 || status === 403 || status === 429;
+      if (keyLevelFailure) {
+        openRouterConnectionPool.noteIdentityFailure(openRouterConnectionIdentity(connection), status);
+        console.warn(
+          `[openrouter] connection #${index + 1} rejected (HTTP ${status || "?"}); trying the next connection`
+        );
+      } else if (index < ordered.length - 1) {
+        console.warn(
+          `[openrouter] connection #${index + 1} (${connection.model}) failed after ${Date.now() - startedAt}ms (${String(err?.message || err).slice(0, 120)}); trying the next connection`
+        );
       }
     }
-    if (!tryNextModel) break;
   }
 
-  if (lastError && (tried.length > 1 || apiKeys.length > 1)) {
-    const suffix = ` (tried: ${tried.join(" → ") || chain[0]}; keys: ${apiKeys.length})`;
+  if (!lastError && tried.length === 0) {
+    throw badRequestError(
+      "OpenRouter အတွက် ပုံဖတ်နိုင်သော (image) model မရှိပါ။ Settings တွင် image ပံ့ပိုးသော model ရွေးပါ။"
+    );
+  }
+  if (lastError && (tried.length > 1 || ordered.length > 1)) {
+    const suffix = ` (tried: ${tried.join(" → ") || ordered[0].model}; connections: ${ordered.length})`;
     const wrapped: any = new Error(`${String(lastError.message || lastError).slice(0, 300)}${suffix}`);
     wrapped.status = lastError.status;
     wrapped.provider = lastError.provider;
@@ -1400,20 +1411,11 @@ export async function createApp(
   // Nothing is written to the sheet by this route.
   app.post("/api/generate-team-names", teamGenerationLimiter, async (req, res) => {
     try {
-      const {
-        league,
-        season,
-        customApiKey,
-        apiProvider = "gemini",
-        openRouterEndpoint,
-        openRouterModel,
-      } = req.body as {
+      const { league, season, customApiKey, apiProvider = "gemini" } = req.body as {
         league?: string;
         season?: string;
         customApiKey?: string;
         apiProvider?: ApiProvider;
-        openRouterEndpoint?: string;
-        openRouterModel?: string;
       };
       const leagueName = String(league || "").normalize("NFC").replace(/\s+/g, " ").trim();
       const seasonName = String(season || "").normalize("NFC").replace(/\s+/g, " ").trim();
@@ -1459,18 +1461,16 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
 
       let raw = "";
       if (apiProvider === "openrouter") {
-        const keys = resolveOpenRouterKeys(customApiKey);
-        if (keys.length === 0) {
+        const connections = resolveOpenRouterConnections(req.body);
+        if (connections.length === 0) {
           return res.status(400).json({ error: "OpenRouter API Key မရှိသေးပါ။ ဆက်တင်များထဲတွင် ထည့်ပါ။" });
         }
         raw = await callOpenRouter(
-          keys,
+          connections,
           [
             { role: "system", content: "Return only valid JSON matching the requested schema. Do not use markdown fences." },
             { role: "user", content: prompt },
           ],
-          openRouterModel,
-          openRouterEndpoint,
           "low",
           { timeoutMs: 25_000, totalBudgetMs: 48_000 }
         );
@@ -1741,35 +1741,30 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
   // API endpoint to verify an API key / endpoint without spending a generation request
   app.post("/api/test-connection", testLimiter, async (req, res) => {
     try {
-      const { apiProvider = "gemini", customApiKey, openRouterEndpoint, openRouterModel } = req.body as {
+      const { apiProvider = "gemini", customApiKey } = req.body as {
         apiProvider?: ApiProvider;
         customApiKey?: string;
-        openRouterEndpoint?: string;
-        openRouterModel?: string;
       };
 
       if (apiProvider === "openrouter") {
-        const keys = resolveOpenRouterKeys(customApiKey).slice(0, 20);
-        if (keys.length === 0) {
+        const connections = resolveOpenRouterConnections(req.body);
+        if (connections.length === 0) {
           return res.status(400).json({
             error: "OpenRouter API Key မရှိသေးပါ။ Key ထည့်ပါ (သို့မဟုတ် .env တွင် OPENROUTER_API_KEYS ထည့်ပါ)။",
           });
         }
 
-        const endpoint = resolveOpenRouterEndpoint(openRouterEndpoint);
-        const parsed = new URL(endpoint);
-        const isOpenRouterHost = /(^|\.)openrouter\.ai$/i.test(parsed.hostname);
-        const testUrl = isOpenRouterHost
-          ? `${parsed.origin}/api/v1/key`
-          : endpoint.replace(/\/chat\/completions\/?$/, "/models");
-
-        await assertSafeEndpoint(testUrl);
-
         const results = await Promise.all(
-          keys.map(async (key, index) => {
+          connections.map(async (connection, index) => {
+            const parsed = new URL(connection.endpoint);
+            const isOpenRouterHost = /(^|\.)openrouter\.ai$/i.test(parsed.hostname);
+            const testUrl = isOpenRouterHost
+              ? `${parsed.origin}/api/v1/key`
+              : connection.endpoint.replace(/\/chat\/completions\/?$/, "/models");
             try {
+              await assertSafeEndpoint(testUrl);
               const probe = await fetch(testUrl, {
-                headers: { Authorization: `Bearer ${key}` },
+                headers: { Authorization: `Bearer ${connection.key}` },
                 signal: AbortSignal.timeout(15_000),
               });
               const data: any = await probe.json().catch(() => ({}));
@@ -1778,15 +1773,23 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
                   index: index + 1,
                   ok: false,
                   status: probe.status,
+                  model: connection.model,
                   message: String(data?.error?.message || `HTTP ${probe.status}`).slice(0, 160),
                 };
               }
-              return { index: index + 1, ok: true, status: probe.status, message: "valid" };
+              return {
+                index: index + 1,
+                ok: true,
+                status: probe.status,
+                model: connection.model,
+                message: "valid",
+              };
             } catch (err: any) {
               return {
                 index: index + 1,
                 ok: false,
                 status: 0,
+                model: connection.model,
                 message: String(err?.name === "TimeoutError" ? "timed out" : err?.message || err).slice(0, 160),
               };
             }
@@ -1795,22 +1798,24 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
 
         const valid = results.filter((result) => result.ok);
         if (valid.length === 0) {
-          const reasons = results.map((result) => `#${result.index}: ${result.message}`).join(" | ").slice(0, 400);
+          const reasons = results
+            .map((result) => `#${result.index} (${result.model}): ${result.message}`)
+            .join(" | ")
+            .slice(0, 400);
           return res.status(400).json({
-            error: `OpenRouter key အားလုံး မအလုပ်လုပ်ပါ — ${reasons}`,
+            error: `OpenRouter connection အားလုံး မအလုပ်လုပ်ပါ — ${reasons}`,
             keys: results,
           });
         }
 
-        const label = isOpenRouterHost ? "OpenRouter key" : "Custom endpoint key";
         return res.json({
           ok: true,
           provider: "openrouter",
           message:
             valid.length === results.length
-              ? `${label} ${results.length}/${results.length} valid — endpoint reachable.`
-              : `${label} ${valid.length}/${results.length} valid — invalid key(s) will be skipped automatically.`,
-          model: resolveOpenRouterModel(openRouterModel),
+              ? `Connection ${results.length}/${results.length} valid — endpoint reachable.`
+              : `Connection ${valid.length}/${results.length} valid — failed keys will be skipped automatically.`,
+          model: connections[0].model,
           keys: results,
         });
       }
@@ -1957,14 +1962,12 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
   // API endpoint to scan individual sheet (Local or Online)
   app.post("/api/scan-sheet", scanLimiter, async (req, res) => {
     try {
-      const { image, text, type, customApiKey, apiProvider = "gemini", openRouterEndpoint, openRouterModel, scanMode } = req.body as {
+      const { image, text, type, customApiKey, apiProvider = "gemini", scanMode } = req.body as {
         image?: string | null;
         text?: string;
         type?: string;
         customApiKey?: string;
         apiProvider?: ApiProvider;
-        openRouterEndpoint?: string;
-        openRouterModel?: string;
         scanMode?: string;
       };
 
@@ -2225,14 +2228,14 @@ CRITICAL ACCURACY RULES:
       const mainScanBudgetMs = totalScanBudgetMs;
 
       if (apiProvider === "openrouter") {
-        const openRouterKeys = resolveOpenRouterKeys(customApiKey);
-        if (openRouterKeys.length === 0) {
+        const openRouterConnections = resolveOpenRouterConnections(req.body);
+        if (openRouterConnections.length === 0) {
           return res.status(400).json({
             error: "OpenRouter API Key မရှိသေးပါ။ Settings တွင် API Key ထည့်သွင်းပါ (သို့မဟုတ် .env တွင် OPENROUTER_API_KEYS ထည့်ပါ)။",
           });
         }
 
-        const resolvedOrModel = resolveOpenRouterModel(openRouterModel);
+        const chosenModel = openRouterConnections[0].model;
         const contentParts: any[] = [{ type: "text", text: prompt }];
         if (image) {
           contentParts.push({ type: "image_url", image_url: { url: image } });
@@ -2242,9 +2245,14 @@ CRITICAL ACCURACY RULES:
         }
 
         const openRouterCallTimeoutMs = mode === "fast" ? 18_000 : mode === "balanced" ? 28_000 : 38_000;
-        if (shouldRunNameCheck && image && !isFreeOpenRouterModel(resolvedOrModel)) {
+        // The extra name-check call spends another request, so skip it when
+        // every saved connection is on a free-tier model.
+        const hasMeteredConnection = openRouterConnections.some(
+          (connection) => !isFreeOpenRouterModel(connection.model)
+        );
+        if (shouldRunNameCheck && image && hasMeteredConnection) {
           parallelNameCheckPromise = callOpenRouter(
-            openRouterKeys,
+            openRouterConnections,
             [
               {
                 role: "system",
@@ -2258,8 +2266,6 @@ CRITICAL ACCURACY RULES:
                 ],
               },
             ],
-            resolvedOrModel,
-            openRouterEndpoint,
             "low",
             { timeoutMs: Math.min(nameCheckMs, 18_000), totalBudgetMs: Math.min(nameCheckMs + 4000, 22_000) }
           )
@@ -2286,7 +2292,7 @@ CRITICAL ACCURACY RULES:
         }
 
         rawResponseText = await callOpenRouter(
-          openRouterKeys,
+          openRouterConnections,
           [
             {
               role: "system",
@@ -2294,12 +2300,10 @@ CRITICAL ACCURACY RULES:
             },
             { role: "user", content: contentParts },
           ],
-          resolvedOrModel,
-          openRouterEndpoint,
           openRouterEffort,
           { timeoutMs: openRouterCallTimeoutMs, totalBudgetMs: mainScanBudgetMs }
         );
-        console.log(`[scan ${sheetType}/${mode}] completed via ${apiProvider} (${resolvedOrModel}) in ${Date.now() - scanStartedAt}ms`);
+        console.log(`[scan ${sheetType}/${mode}] completed via ${apiProvider} (${chosenModel}) in ${Date.now() - scanStartedAt}ms`);
       } else {
         const geminiKey = resolveGeminiKey(customApiKey);
         if (!geminiKey) {
@@ -2511,16 +2515,12 @@ CRITICAL ACCURACY RULES:
         onlineScanned,
         customApiKey,
         apiProvider = "gemini",
-        openRouterEndpoint,
-        openRouterModel,
         language = "mm",
       } = req.body as {
         localScanned?: any[];
         onlineScanned?: any[];
         customApiKey?: string;
         apiProvider?: ApiProvider;
-        openRouterEndpoint?: string;
-        openRouterModel?: string;
         language?: "mm" | "en";
       };
 
@@ -2604,20 +2604,15 @@ Return ONLY valid JSON: { "pairs": [ { "localIndex": number, "onlineIndex": numb
         try {
           let pairRaw = "";
           if (apiProvider === "openrouter") {
-            const openRouterKeys = resolveOpenRouterKeys(customApiKey);
-            if (openRouterKeys.length > 0) {
-              pairRaw = await callOpenRouter(
-                openRouterKeys,
-                [
-                  {
-                    role: "system",
-                    content: "You match football fixture team names across Burmese and English. Output ONLY valid JSON.",
-                  },
-                  { role: "user", content: pairPrompt },
-                ],
-                resolveOpenRouterModel(openRouterModel),
-                openRouterEndpoint
-              );
+            const openRouterConnections = resolveOpenRouterConnections(req.body);
+            if (openRouterConnections.length > 0) {
+              pairRaw = await callOpenRouter(openRouterConnections, [
+                {
+                  role: "system",
+                  content: "You match football fixture team names across Burmese and English. Output ONLY valid JSON.",
+                },
+                { role: "user", content: pairPrompt },
+              ]);
             }
           } else {
             const geminiKey = resolveGeminiKey(customApiKey);
