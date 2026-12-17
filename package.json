@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx dev-server.ts",
     "build": "vite build && node ./scripts/build-server.mjs",
+    "build:web": "npm run build",
     "start": "node index.server.js",
     "clean": "rm -rf dist server.js index.server.js",
     "lint": "tsc --noEmit",

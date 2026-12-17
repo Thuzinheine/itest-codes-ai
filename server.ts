@@ -12,6 +12,10 @@ import {
   teamNameKey,
 } from "./lib/scan-utils.ts";
 import {
+  buildDeterministicComparison,
+  matchRowsDeterministically,
+} from "./lib/odds-math.ts";
+import {
   MemoryRateLimiter,
   ModelHealthTracker,
   checkDistributedRateLimit,
@@ -1148,68 +1152,38 @@ const teamListResponseSchema = {
       items: {
         type: Type.OBJECT,
         properties: {
-          name: { type: Type.STRING },
           burmese: { type: Type.STRING },
+          name: { type: Type.STRING },
           aliases: {
             type: Type.ARRAY,
             items: { type: Type.STRING },
           },
         },
-        required: ["name", "burmese"],
+        required: ["burmese", "name", "aliases"],
       },
     },
   },
   required: ["teams"],
 };
 
-const compareResponseSchema = {
+// Lightweight schema used ONLY when deterministic + registry matching leaves
+// unmatched rows on both sheets (e.g. Burmese vs English transliteration).
+const teamPairMatchSchema = {
   type: Type.OBJECT,
   properties: {
-    summary: { type: Type.STRING },
-    matches: {
+    pairs: {
       type: Type.ARRAY,
       items: {
         type: Type.OBJECT,
         properties: {
-          id: { type: Type.STRING },
-          time: { type: Type.STRING },
-          homeTeam: { type: Type.STRING },
-          awayTeam: { type: Type.STRING },
-          local: {
-            type: Type.OBJECT,
-            properties: {
-              handicap: { type: Type.STRING },
-              homeOdds: { type: Type.STRING },
-              awayOdds: { type: Type.STRING },
-              goalLine: { type: Type.STRING },
-              goalDown: { type: Type.STRING },
-              overOdds: { type: Type.STRING },
-              underOdds: { type: Type.STRING },
-            },
-            required: ["handicap", "homeOdds", "awayOdds", "goalLine", "goalDown"],
-          },
-          online: {
-            type: Type.OBJECT,
-            properties: {
-              handicap: { type: Type.STRING },
-              homeOdds: { type: Type.STRING },
-              awayOdds: { type: Type.STRING },
-              goalLine: { type: Type.STRING },
-              goalDown: { type: Type.STRING },
-              overOdds: { type: Type.STRING },
-              underOdds: { type: Type.STRING },
-            },
-            required: ["handicap", "homeOdds", "awayOdds", "goalLine", "goalDown"],
-          },
-          status: { type: Type.STRING },
-          hasDiscrepancy: { type: Type.BOOLEAN },
-          discrepancyNote: { type: Type.STRING },
+          localIndex: { type: Type.INTEGER },
+          onlineIndex: { type: Type.INTEGER },
         },
-        required: ["id", "time", "homeTeam", "awayTeam", "local", "online", "status", "hasDiscrepancy", "discrepancyNote"],
+        required: ["localIndex", "onlineIndex"],
       },
     },
   },
-  required: ["summary", "matches"],
+  required: ["pairs"],
 };
 
 /**
@@ -1387,8 +1361,12 @@ export async function createApp(
       }
 
       const prompt = `Create a roster of the current teams in the football competition "${leagueName}"${seasonName ? ` for the ${seasonName} season` : ""}.
-Return each club's official English name as "name" and its commonly used Burmese-script name as "burmese". Burmese values must be written in Myanmar script, not romanized. Also return "aliases" as a list of common short or alternate spellings in both English and Burmese (for example "Man Utd", "Man U", "မန်ယူ" for Manchester United; "Man City", "မန်စီးတီး" for Manchester City). Aliases are matched against scanned sheets, so do not repeat the main English or Burmese name. Include the full competition roster, not just famous clubs. Do not invent clubs or include coaches, national teams, or historical clubs that are not in the requested season. If the season is ambiguous, use the latest completed or currently active season you know and return your best-known roster for human review.
-Return JSON only with this shape: {"teams":[{"name":"Arsenal","burmese":"အာဆင်နယ်","aliases":["Arsenal FC"]}]}. The user will review and edit every row before saving.`;
+For each club, return:
+- "burmese": the primary Burmese-script name commonly printed on Myanmar football odds sheets (ကြေးစာရွက်), e.g. "အတာလန္တာ", "ဘိုလော့ဂ်နာ", "အာဆင်နယ်". Must be written in Myanmar script, not romanized.
+- "name": the clean standard English club name, e.g. "Atalanta", "Bologna", "Arsenal".
+- "aliases": an array of common alternate spellings and nicknames in BOTH English and Burmese used on betting sites and printed sheets — include official full/short English names (e.g. "Atalanta BC", "Bologna FC", "Man Utd") AND alternate Burmese spellings or abbreviations (e.g. "အေတီစီ", "အတာလန္တာဘီစီ", "ဘိုလော့ညာ", "မန်ယူ"). Do not repeat the exact "name" or "burmese" value inside "aliases".
+Include the full competition roster, not just famous clubs. Do not invent clubs or include coaches, national teams, or historical clubs that are not in the requested season. If the season is ambiguous, use the latest completed or currently active season you know and return your best-known roster for human review.
+Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ","name":"Atalanta","aliases":["Atalanta BC","အေတီစီ","အတာလန္တာဘီစီ"]},{"burmese":"ဘိုလော့ဂ်နာ","name":"Bologna","aliases":["Bologna FC","ဘိုလော့ညာ"]}]}. The user will review and edit every row before saving.`;
 
       let raw = "";
       if (apiProvider === "openrouter") {
@@ -2396,154 +2374,128 @@ CRITICAL ACCURACY RULES:
       const localRows = localScanned.slice(0, MAX_COMPARE_ROWS).map(toPromptRow);
       const onlineRows = onlineScanned.slice(0, MAX_COMPARE_ROWS).map(toPromptRow);
 
-      const analysisLang = language === "en" ? "English" : "Burmese";
+      const analysisLang: "mm" | "en" = language === "en" ? "en" : "mm";
       const compareStartedAt = Date.now();
 
-      const prompt = `You are an expert football odds analyst familiar with both Myanmar traditional handicap notation (ကြေးစာရွက်: "=", "1 -50", "2 +30", Goal line "3 -20") and international/555mix Asian Handicap & decimal odds ("-0.5", "0/0.5", "2.5/3", "0.92").
+      // 1. Deterministic matching using exact keys, team-name registry aliases,
+      //    and high-confidence fuzzy matching.
+      const registry = loadRegistry();
+      const leagues = registry.registry?.leagues || [];
+      const plan = matchRowsDeterministically(localRows, onlineRows, leagues);
+      const finalMatches = new Map<
+        number,
+        { onlineIndex: number; method: "exact" | "registry" | "fuzzy" | "ai" }
+      >(plan.matched);
 
-You are given verified scanned data for LOCAL ODDS SHEET (Baseline / အတည်) and ONLINE WEBSITE ODDS.
+      // 2. Only when rows remain unmatched on BOTH sides (e.g. unseen Burmese
+      //    vs English spelling), ask AI to pair team names alone — zero odds math
+      //    is delegated to the LLM.
+      if (plan.unmatchedLocalIndices.length > 0 && plan.unmatchedOnlineIndices.length > 0) {
+        const localCandidates = plan.unmatchedLocalIndices.map((idx) => ({
+          localIndex: idx,
+          time: localRows[idx].time,
+          homeTeam: localRows[idx].homeTeam,
+          awayTeam: localRows[idx].awayTeam,
+        }));
+        const onlineCandidates = plan.unmatchedOnlineIndices.map((idx) => ({
+          onlineIndex: idx,
+          time: onlineRows[idx].time,
+          homeTeam: onlineRows[idx].homeTeam,
+          awayTeam: onlineRows[idx].awayTeam,
+        }));
 
-Local Scanned Data (BASELINE):
-${JSON.stringify(localRows, null, 2)}
+        const pairPrompt = `Match the following football fixtures between LOCAL and ONLINE lists by team names (including Burmese ↔ English transliterations such as "အာဆင်နယ်" ↔ "Arsenal", "ဗလန်စီယာ" ↔ "Valencia") and compatible match time.
+Do NOT guess or swap home/away sides unless both team names match. Only include high-confidence pairs.
 
-Online Scanned Data:
-${JSON.stringify(onlineRows, null, 2)}
+LOCAL unmatched:
+${JSON.stringify(localCandidates)}
 
-Myanmar Odds & Stored Table Rules:
-- Both Local and Online rows use the same 7-column table schema:
-  - handicap = Body 1 (Home team side Body price)
-  - awayOdds = Body 2 (Away team side Body price)
-  - arrowPicked + awayHasArrow = which team carries "↑" (the upper / favorite team, အပေါ်အသင်း):
-    - arrowPicked=true, awayHasArrow=false → HOME team is upper team (↑)
-    - arrowPicked=true, awayHasArrow=true  → AWAY team is upper team (↑)
-  - goalLine = G ↑ (Goal Over / direct Goal line)
-  - goalDown = G ↓ (Goal Under on Local; empty on Online because Online quotes a direct single Over/Under line in goalLine)
-- On Online sheets, Body is quoted directly (ဒဲ့ပေါက်): ONLY the upper team's Body cell is filled (Body 1 if Home is upper, Body 2 if Away is upper), and Goal Over/Under is quoted directly in goalLine (G ↑).
-- "=" means 0 (level ball / သရေ). "= +50" means level ball with +50% win/loss payout; "= -50" means level ball giving -50% water.
-- "1 -50" means giving 1 goal with -50% water; "1 +50" means giving 1 goal with +50% water.
-- Goal line "3 -20" means 3 goals with -20% water.
-- Compare both Body (upper team + handicap/water) AND Goal Line (G ↑ / G ↓) differences between Local and Online.
-- Local G ↑ is goalLine and Local G ↓ is goalDown — they are two DIFFERENT lines (goal over vs goal under). Copy BOTH into the "local" object of your output exactly as given; never drop goalDown and never copy goalLine into goalDown.
-- Online G ↓ is always empty (the site quotes one direct Over/Under price in goalLine).
-- Match team names even if spelling differs slightly between Local and Online (e.g. "ဗလန်စီယာ" vs "ဘလန်ချီယာ", "အာဆင်နယ်" vs "Arsenal").
+ONLINE unmatched:
+${JSON.stringify(onlineCandidates)}
 
-Your task:
-1. Match each Local match with its corresponding Online match (if not found in Online, set status to "UNMATCHED_ONLINE" and hasDiscrepancy: false or note clearly).
-2. Treat Local as the absolute baseline.
-3. Compare BOTH Body (handicap/homeOdds/awayOdds) AND Goal Line (goalLine/goalDown/overOdds/underOdds).
-4. Set "hasDiscrepancy": true if there is a meaningful line or payout discrepancy between Local and Online, and explain clearly in ${analysisLang} which side has value (e.g. Local body vs Online body, Goal line difference).
-5. Write "summary" in ${analysisLang}.
+Return ONLY valid JSON: { "pairs": [ { "localIndex": number, "onlineIndex": number } ] }`;
 
-Return ONLY valid JSON matching this structure:
-{
-  "summary": "Overall analysis summary",
-  "matches": [
-    {
-      "id": "1",
-      "time": "03:00",
-      "homeTeam": "Arsenal",
-      "awayTeam": "Liverpool",
-      "local": {
-        "handicap": "1 -50",
-        "homeOdds": "1 -50",
-        "awayOdds": "1 +30",
-        "goalLine": "3 -20",
-        "goalDown": "3 +10",
-        "overOdds": "",
-        "underOdds": ""
-      },
-      "online": {
-        "handicap": "-0.75",
-        "homeOdds": "0.90",
-        "awayOdds": "0.98",
-        "goalLine": "2.75",
-        "goalDown": "",
-        "overOdds": "0.88",
-        "underOdds": "0.96"
-      },
-      "status": "MATCHED",
-      "hasDiscrepancy": true,
-      "discrepancyNote": "Detailed comparison note for both Body and Goal Line"
-    }
-  ]
-}`;
+        try {
+          let pairRaw = "";
+          if (apiProvider === "openrouter") {
+            const openRouterKey = resolveOpenRouterKey(customApiKey);
+            if (openRouterKey) {
+              pairRaw = await callOpenRouter(
+                openRouterKey,
+                [
+                  {
+                    role: "system",
+                    content: "You match football fixture team names across Burmese and English. Output ONLY valid JSON.",
+                  },
+                  { role: "user", content: pairPrompt },
+                ],
+                resolveOpenRouterModel(openRouterModel),
+                openRouterEndpoint
+              );
+            }
+          } else {
+            const geminiKey = resolveGeminiKey(customApiKey);
+            if (geminiKey) {
+              const { GoogleGenAI } = await import("@google/genai");
+              const ai = new GoogleGenAI({ apiKey: geminiKey });
+              const response = await callGeminiWithRetry(
+                ai,
+                {
+                  contents: pairPrompt,
+                  config: {
+                    responseMimeType: "application/json",
+                    responseSchema: teamPairMatchSchema,
+                    systemInstruction:
+                      "You match football fixture team names across Burmese and English. Output ONLY valid JSON.",
+                  },
+                },
+                { thinkingLevel: "low", maxRetries: 1, totalBudgetMs: 20_000 }
+              );
+              pairRaw = response.text || "";
+            }
+          }
 
-      let rawResponseText = "";
-
-      if (apiProvider === "openrouter") {
-        const openRouterKey = resolveOpenRouterKey(customApiKey);
-        if (!openRouterKey) {
-          return res.status(400).json({
-            error: "OpenRouter API Key မရှိသေးပါ။ Settings တွင် API Key ထည့်သွင်းပါ (သို့မဟုတ် .env တွင် OPENROUTER_API_KEY ထည့်ပါ)။",
-          });
+          if (pairRaw) {
+            const parsedPairs = parseJsonStrict(pairRaw, "team matching");
+            const allowedLocal = new Set(plan.unmatchedLocalIndices);
+            const allowedOnline = new Set(plan.unmatchedOnlineIndices);
+            const usedOnline = new Set<number>(
+              Array.from(finalMatches.values()).map((v) => v.onlineIndex)
+            );
+            if (Array.isArray(parsedPairs?.pairs)) {
+              for (const p of parsedPairs.pairs) {
+                const li = Number(p?.localIndex);
+                const oi = Number(p?.onlineIndex);
+                if (
+                  Number.isInteger(li) &&
+                  Number.isInteger(oi) &&
+                  allowedLocal.has(li) &&
+                  allowedOnline.has(oi) &&
+                  !finalMatches.has(li) &&
+                  !usedOnline.has(oi)
+                ) {
+                  finalMatches.set(li, { onlineIndex: oi, method: "ai" });
+                  usedOnline.add(oi);
+                }
+              }
+            }
+          }
+        } catch (aiMatchErr: any) {
+          // Deterministic comparison must still succeed even if optional AI
+          // team-name pairing fails or times out.
+          console.warn("[compare] AI team pairing skipped:", String(aiMatchErr?.message || aiMatchErr).slice(0, 200));
         }
-
-        rawResponseText = await callOpenRouter(
-          openRouterKey,
-          [
-            {
-              role: "system",
-              content: `You are an expert sports betting analyst. Compare local baseline against online odds and output valid JSON in ${analysisLang}.`,
-            },
-            { role: "user", content: prompt },
-          ],
-          resolveOpenRouterModel(openRouterModel),
-          openRouterEndpoint
-        );
-      } else {
-        const geminiKey = resolveGeminiKey(customApiKey);
-        if (!geminiKey) {
-          return res.status(400).json({
-            error: "Gemini API Key မရှိသေးပါ။ Settings တွင် API Key ထည့်သွင်းပါ (သို့မဟုတ် .env / .env.local တွင် GEMINI_API_KEY ထည့်ပါ)။",
-          });
-        }
-
-        const { GoogleGenAI } = await import("@google/genai");
-        const ai = new GoogleGenAI({ apiKey: geminiKey });
-        const response = await callGeminiWithRetry(
-          ai,
-          {
-            contents: prompt,
-            config: {
-              responseMimeType: "application/json",
-              responseSchema: compareResponseSchema,
-              systemInstruction: `You are an expert sports betting analyst. Compare local baseline against online odds and output valid JSON in ${analysisLang}.`,
-            },
-          },
-          // Comparing whole sheets needs more reasoning than plain extraction.
-          { thinkingLevel: "medium" }
-        );
-
-        rawResponseText = response.text || "";
       }
 
-      const parsed = parseJsonStrict(rawResponseText, "odds comparison");
-      if (!Array.isArray(parsed.matches)) {
-        parsed.matches = [];
-      }
+      // 3. Compute all Body & Goal Line math, gaps, and notes 100% in code.
+      const comparison = buildDeterministicComparison(localRows, onlineRows, finalMatches, analysisLang);
 
-      // The model sometimes drops goalDown from the "local" object even though
-      // the scanned baseline carries it. Re-attach it from the baseline row so
-      // the comparison table never loses the Local G ↓ line.
-      const localKey = (row: any) =>
-        `${String(row?.homeTeam ?? "").trim().toLowerCase()}|${String(row?.awayTeam ?? "").trim().toLowerCase()}`;
-      const localByKey = new Map<string, any>();
-      for (const row of localRows) {
-        localByKey.set(localKey(row), row);
-      }
-      for (const m of parsed.matches) {
-        const baseline = localByKey.get(localKey(m));
-        if (!baseline) continue;
-        m.local = m.local || {};
-        if (!m.local.goalDown) m.local.goalDown = String(baseline.goalDown ?? "");
-        if (!m.local.goalLine) m.local.goalLine = String(baseline.goalLine ?? "");
-        if (!m.local.handicap) m.local.handicap = String(baseline.handicap ?? "");
-        if (!m.local.homeOdds) m.local.homeOdds = String(baseline.homeOdds || baseline.handicap || "");
-        if (!m.local.awayOdds) m.local.awayOdds = String(baseline.awayOdds ?? "");
-      }
-
-      console.log(`[compare] completed in ${Date.now() - compareStartedAt}ms`);
-      return res.json(parsed);
+      console.log(
+        `[compare] matched=${comparison.stats.matched}/${comparison.stats.totalLocal} ` +
+          `(ai=${comparison.stats.aiMatchedCount}, discrepant=${comparison.stats.discrepant}) ` +
+          `in ${Date.now() - compareStartedAt}ms`
+      );
+      return res.json(comparison);
     } catch (err: any) {
       console.error("Comparison error:", err);
       const apiError = toApiError(err);

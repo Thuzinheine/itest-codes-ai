@@ -102,6 +102,9 @@ interface MatchComparison {
   status: string;
   hasDiscrepancy: boolean;
   discrepancyNote: string;
+  bodyGapWater?: number | null;
+  goalGapWater?: number | null;
+  matchMethod?: string;
 }
 
 interface ComparisonResult {
@@ -1959,7 +1962,8 @@ export default function App() {
     let active = true;
     fetch("/api/team-name-providers")
       .then((response) => (response.ok ? readJson(response) : null))
-      .then(({ data }: any = {}) => {
+      .then((result: any) => {
+        const data = result?.data;
         if (!active || !data?.ok) return;
         setTeamProviderInfo({
           defaultProvider: data.defaultProvider === "openrouter" ? "openrouter" : "gemini",
@@ -3820,7 +3824,17 @@ export default function App() {
                                   )}
                                 </td>
                                 <td className="py-4 px-4">
-                                  {m.hasDiscrepancy ? (
+                                  {m.status === "UNMATCHED_ONLINE" ? (
+                                    <span
+                                      className={`px-3 py-1 rounded-full text-xs font-semibold border ${
+                                        isLight
+                                          ? "bg-slate-100 text-slate-600 border-slate-300"
+                                          : "bg-slate-800 text-slate-300 border-slate-700"
+                                      }`}
+                                    >
+                                      {language === "mm" ? "မတွေ့ပါ" : "Unmatched"}
+                                    </span>
+                                  ) : m.hasDiscrepancy ? (
                                     <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${warnChip}`}>
                                       {language === "mm" ? "ကြေးဟ" : "Discrepant"}
                                     </span>
@@ -3835,7 +3849,14 @@ export default function App() {
                                     isLight ? "text-slate-700" : "text-slate-200"
                                   }`}
                                 >
-                                  {m.discrepancyNote || "-"}
+                                  <div>{m.discrepancyNote || "-"}</div>
+                                  {(typeof m.bodyGapWater === "number" || typeof m.goalGapWater === "number") && (
+                                    <div className={`mt-1 text-xs font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                      {typeof m.bodyGapWater === "number" && `Body Δ ${Math.abs(Math.round(m.bodyGapWater))}%`}
+                                      {typeof m.bodyGapWater === "number" && typeof m.goalGapWater === "number" && " · "}
+                                      {typeof m.goalGapWater === "number" && `Goal Δ ${Math.abs(Math.round(m.goalGapWater))}%`}
+                                    </div>
+                                  )}
                                 </td>
                               </tr>
                             ))}
@@ -4004,8 +4025,8 @@ export default function App() {
                   </h3>
                   <p className={`mt-1 text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                     {language === "mm"
-                      ? "AI က အင်္ဂလိပ်အမည်နှင့် မြန်မာအမည်ကို အကြံပြုမည်။ သင်စစ်ဆေးပြင်ဆင်ပြီး အတည်ပြုမှသာ Google Sheet ထဲ သိမ်းမည်။"
-                      : "AI suggests English and Burmese names. Nothing is saved until you review, edit, and approve the list."}
+                      ? "AI က မြန်မာအမည်၊ အင်္ဂလိပ်အမည်နှင့် အခြားအမည်များကို အကြံပြုမည်။ သင်စစ်ဆေးပြင်ဆင်ပြီး အတည်ပြုမှသာ Google Sheet ထဲ သိမ်းမည်။"
+                      : "AI suggests Burmese, English, and alternate names. Nothing is saved until you review, edit, and approve the list."}
                   </p>
                   <p className={`mt-1 text-[11px] ${isLight ? "text-amber-700" : "text-amber-400"}`}>
                     {language === "mm"
@@ -4150,10 +4171,9 @@ export default function App() {
                       </button>
                     </div>
 
-                    {/* A team is one quiet block — number, English name, Burmese
-                        name, then its other names as chips. The old four-input
-                        grid drew 80 boxes for a 20-team league and read as a
-                        spreadsheet, not a list. */}
+                    {/* A team block follows the sheet order: number + Burmese primary
+                        name on top, standard English name below, then "အခြားအမည်"
+                        with each alias stacked cleanly underneath. */}
                     <div
                       className={`team-draft-scroll max-h-[520px] overflow-y-auto rounded-2xl border ${
                         isLight ? "border-slate-200 bg-white" : "border-slate-800 bg-slate-950/40"
@@ -4173,23 +4193,23 @@ export default function App() {
                               >
                                 {index + 1}
                               </span>
-                              <div className="min-w-0 flex-1 space-y-1">
-                                <input
-                                  aria-label={language === "mm" ? `အသင်း ${index + 1} အင်္ဂလိပ်အမည်` : `Team ${index + 1} English name`}
-                                  value={team.name}
-                                  onChange={(event) => { setTeamSaveMessage(null); setTeamSuggestions((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, name: event.target.value } : item)); }}
-                                  maxLength={120}
-                                  placeholder={language === "mm" ? "အင်္ဂလိပ်အမည်" : "English name"}
-                                  className={`w-full min-w-0 rounded-md border border-transparent bg-transparent px-1.5 py-1 text-sm font-medium outline-none transition hover:border-slate-500/30 focus:border-emerald-400 focus:bg-transparent focus:ring-1 focus:ring-emerald-400/40 ${
-                                    isLight ? "text-slate-900 placeholder:text-slate-400" : "text-slate-100 placeholder:text-slate-600"
-                                  }`}
-                                />
+                              <div className="min-w-0 flex-1 space-y-0.5">
                                 <input
                                   aria-label={language === "mm" ? `အသင်း ${index + 1} မြန်မာအမည်` : `Team ${index + 1} Burmese name`}
                                   value={team.burmese}
                                   onChange={(event) => { setTeamSaveMessage(null); setTeamSuggestions((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, burmese: event.target.value } : item)); }}
                                   maxLength={120}
                                   placeholder={language === "mm" ? "မြန်မာအမည်" : "Burmese name"}
+                                  className={`w-full min-w-0 rounded-md border border-transparent bg-transparent px-1.5 py-1 text-sm font-medium outline-none transition hover:border-slate-500/30 focus:border-emerald-400 focus:bg-transparent focus:ring-1 focus:ring-emerald-400/40 ${
+                                    isLight ? "text-slate-900 placeholder:text-slate-400" : "text-slate-100 placeholder:text-slate-600"
+                                  }`}
+                                />
+                                <input
+                                  aria-label={language === "mm" ? `အသင်း ${index + 1} အင်္ဂလိပ်အမည်` : `Team ${index + 1} English name`}
+                                  value={team.name}
+                                  onChange={(event) => { setTeamSaveMessage(null); setTeamSuggestions((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, name: event.target.value } : item)); }}
+                                  maxLength={120}
+                                  placeholder={language === "mm" ? "အင်္ဂလိပ်အမည်" : "English name"}
                                   className={`w-full min-w-0 rounded-md border border-transparent bg-transparent px-1.5 py-1 text-[13px] outline-none transition hover:border-slate-500/30 focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400/40 ${
                                     isLight ? "text-slate-600 placeholder:text-slate-400" : "text-slate-300 placeholder:text-slate-600"
                                   }`}
