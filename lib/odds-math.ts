@@ -47,6 +47,11 @@ export interface MatchComparisonItem {
   discrepancyNote: string;
   bodyGapWater?: number | null;
   goalGapWater?: number | null;
+  bodyAdvantageSide?: "local" | "online" | "even" | "flip" | null;
+  bodyAdvantagePct?: number | null;
+  bodyFavSide?: "home" | "away" | "level" | null;
+  goalAdvantageSide?: "local" | "online" | "even" | null;
+  goalAdvantagePct?: number | null;
   matchMethod?: "exact" | "registry" | "fuzzy" | "ai" | "unmatched";
 }
 
@@ -247,6 +252,11 @@ export interface PairEvaluation {
   hasDiscrepancy: boolean;
   bodyGapWater: number | null;
   goalGapWater: number | null;
+  bodyAdvantageSide: "local" | "online" | "even" | "flip" | null;
+  bodyAdvantagePct: number | null;
+  bodyFavSide: "home" | "away" | "level" | null;
+  goalAdvantageSide: "local" | "online" | "even" | null;
+  goalAdvantagePct: number | null;
   discrepancyNote: string;
 }
 
@@ -268,6 +278,11 @@ export function evaluateOddsPair(
   let hasDiscrepancy = false;
   let bodyGapWater: number | null = null;
   let goalGapWater: number | null = null;
+  let bodyAdvantageSide: "local" | "online" | "even" | "flip" | null = null;
+  let bodyAdvantagePct: number | null = null;
+  let bodyFavSide: "home" | "away" | "level" | null = localBody.upperSide ?? null;
+  let goalAdvantageSide: "local" | "online" | "even" | null = null;
+  let goalAdvantagePct: number | null = null;
 
   // ── 1. Body Comparison ──
   if (localBody.upperSigned200 !== null && onlineBody.upperSigned200 !== null) {
@@ -292,6 +307,16 @@ export function evaluateOddsPair(
 
     const absGap = Math.abs(diffSigned);
     const bodyDiscrepant = flippedUpper || (absGap >= DISCREPANCY_THRESHOLD_WATER && outsideSpread) || absGap >= 25;
+    bodyFavSide = localBody.upperSide;
+    bodyAdvantagePct = Math.round(absGap);
+    if (flippedUpper) {
+      bodyAdvantageSide = "flip";
+    } else if (absGap === 0) {
+      bodyAdvantageSide = "even";
+    } else {
+      const onlineEasierForFav = localBody.upperSide === "away" ? diffSigned > 0 : diffSigned < 0;
+      bodyAdvantageSide = onlineEasierForFav ? "online" : "local";
+    }
 
     if (flippedUpper) {
       hasDiscrepancy = true;
@@ -350,6 +375,8 @@ export function evaluateOddsPair(
 
     const absGoalGap = Math.abs(goalDiff);
     const goalDiscrepant = (absGoalGap >= DISCREPANCY_THRESHOLD_WATER && outsideGoalSpread) || absGoalGap >= 25;
+    goalAdvantagePct = Math.round(absGoalGap);
+    goalAdvantageSide = absGoalGap === 0 ? "even" : goalDiff < 0 ? "online" : "local";
     const localGLabel = localRow.goalDown
       ? `${localRow.goalLine || "-"} / ${localRow.goalDown}`
       : localRow.goalLine || "-";
@@ -391,6 +418,11 @@ export function evaluateOddsPair(
     hasDiscrepancy,
     bodyGapWater,
     goalGapWater,
+    bodyAdvantageSide,
+    bodyAdvantagePct,
+    bodyFavSide,
+    goalAdvantageSide,
+    goalAdvantagePct,
     discrepancyNote: notes.join(" | "),
   };
 }
@@ -581,6 +613,11 @@ export function buildDeterministicComparison(
             : "Match not found in Online sheet",
         bodyGapWater: null,
         goalGapWater: null,
+        bodyAdvantageSide: null,
+        bodyAdvantagePct: null,
+        bodyFavSide: null,
+        goalAdvantageSide: null,
+        goalAdvantagePct: null,
         matchMethod: "unmatched",
       };
     }
@@ -603,6 +640,11 @@ export function buildDeterministicComparison(
       discrepancyNote: evalResult.discrepancyNote,
       bodyGapWater: evalResult.bodyGapWater,
       goalGapWater: evalResult.goalGapWater,
+      bodyAdvantageSide: evalResult.bodyAdvantageSide,
+      bodyAdvantagePct: evalResult.bodyAdvantagePct,
+      bodyFavSide: evalResult.bodyFavSide,
+      goalAdvantageSide: evalResult.goalAdvantageSide,
+      goalAdvantagePct: evalResult.goalAdvantagePct,
       matchMethod: link.method,
     };
   });

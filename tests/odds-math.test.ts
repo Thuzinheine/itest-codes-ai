@@ -82,6 +82,10 @@ describe("evaluateOddsPair", () => {
     assert.equal(res.hasDiscrepancy, true);
     assert.equal(res.bodyGapWater, -40);
     assert.equal(res.goalGapWater, -60);
+    assert.equal(res.bodyAdvantageSide, "online");
+    assert.equal(res.bodyAdvantagePct, 40);
+    assert.equal(res.goalAdvantageSide, "online");
+    assert.equal(res.goalAdvantagePct, 60);
     assert.match(res.discrepancyNote, /Body 40% gap/);
     assert.match(res.discrepancyNote, /Goal 60% gap/);
   });

@@ -33,7 +33,9 @@ import {
   Zap,
   Search,
   List,
-  LayoutGrid
+  LayoutGrid,
+  Download,
+  Upload
 } from "lucide-react";
 import { Sidebar, type AppTab } from "./components/Sidebar";
 import { GlobalSearch, type SearchHit } from "./components/GlobalSearch";
@@ -104,6 +106,11 @@ interface MatchComparison {
   discrepancyNote: string;
   bodyGapWater?: number | null;
   goalGapWater?: number | null;
+  bodyAdvantageSide?: "local" | "online" | "even" | "flip" | null;
+  bodyAdvantagePct?: number | null;
+  bodyFavSide?: "home" | "away" | "level" | null;
+  goalAdvantageSide?: "local" | "online" | "even" | null;
+  goalAdvantagePct?: number | null;
   matchMethod?: string;
 }
 
@@ -259,6 +266,175 @@ function localTimeOnly(raw?: string): string {
   const dateLike = /\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}/g;
   const clock = withoutLabel.replace(dateLike, " ").replace(/\s+/g, " ").trim();
   return clock || withoutLabel;
+}
+
+const MAX_BATCH_IMAGES = 5;
+
+function rowCompletenessScore(r: ScannedMatch): number {
+  return [
+    r.league,
+    r.time,
+    r.handicap,
+    r.homeOdds,
+    r.awayOdds,
+    r.goalLine,
+    r.goalDown,
+    r.overOdds,
+    r.underOdds,
+  ].filter((v) => String(v || "").trim().length > 0).length;
+}
+
+/** Merges rows from multiple screenshots in order while deduplicating overlaps. */
+function mergeScannedBatches(batches: ScannedMatch[][]): ScannedMatch[] {
+  const merged: ScannedMatch[] = [];
+  const indexByKey = new Map<string, number>();
+
+  for (const batch of batches) {
+    for (const row of batch) {
+      const home = normalizeTeamKey(row.homeTeam).toLowerCase();
+      const away = normalizeTeamKey(row.awayTeam).toLowerCase();
+      if (!home && !away) continue;
+      const clock = localTimeOnly(row.time).toLowerCase();
+      const pairKey = `${home}::${away}`;
+      const timedKey = clock ? `${pairKey}::${clock}` : pairKey;
+      const existingIdx =
+        indexByKey.get(timedKey) ??
+        (!clock ? indexByKey.get(pairKey) : undefined) ??
+        (clock && indexByKey.has(pairKey) ? indexByKey.get(pairKey) : undefined);
+
+      if (existingIdx !== undefined) {
+        const prev = merged[existingIdx];
+        const preferNext = rowCompletenessScore(row) > rowCompletenessScore(prev);
+        const primary = preferNext ? row : prev;
+        const secondary = preferNext ? prev : row;
+        merged[existingIdx] = {
+          ...secondary,
+          ...primary,
+          league: primary.league || secondary.league || "",
+          time: primary.time || secondary.time || "",
+          handicap: primary.handicap || secondary.handicap || "",
+          homeOdds: primary.homeOdds || secondary.homeOdds || "",
+          awayOdds: primary.awayOdds || secondary.awayOdds || "",
+          goalLine: primary.goalLine || secondary.goalLine || "",
+          goalDown: primary.goalDown || secondary.goalDown || "",
+          overOdds: primary.overOdds || secondary.overOdds || "",
+          underOdds: primary.underOdds || secondary.underOdds || "",
+          homeHasArrow: Boolean(primary.homeHasArrow || (!primary.awayHasArrow && secondary.homeHasArrow)),
+          awayHasArrow: Boolean(primary.awayHasArrow || (!primary.homeHasArrow && secondary.awayHasArrow)),
+          arrowPicked: Boolean(primary.arrowPicked || secondary.arrowPicked),
+        };
+        indexByKey.set(timedKey, existingIdx);
+        indexByKey.set(pairKey, existingIdx);
+      } else {
+        const nextIdx = merged.length;
+        merged.push(row);
+        indexByKey.set(timedKey, nextIdx);
+        if (!indexByKey.has(pairKey)) indexByKey.set(pairKey, nextIdx);
+      }
+    }
+  }
+  return merged;
+}
+
+function escapeCsvCell(value: unknown): string {
+  const str = String(value ?? "").replace(/\r?\n/g, " ");
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+function downloadBlobFile(filename: string, content: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+interface WaterBadgeInfo {
+  label: string;
+  value: string;
+  sub?: string;
+  tone: "online" | "local" | "flip" | "even";
+}
+
+function resolveWaterBadges(m: MatchComparison, language: "mm" | "en"): WaterBadgeInfo[] {
+  if (m.status === "UNMATCHED_ONLINE") return [];
+  const badges: WaterBadgeInfo[] = [];
+
+  const bodyGap = typeof m.bodyGapWater === "number" ? m.bodyGapWater : null;
+  let bodySide = m.bodyAdvantageSide ?? null;
+  let bodyPct = typeof m.bodyAdvantagePct === "number" ? m.bodyAdvantagePct : bodyGap !== null ? Math.round(Math.abs(bodyGap)) : null;
+
+  if (!bodySide && bodyGap !== null) {
+    if (bodyGap === 0) {
+      bodySide = "even";
+    } else if (/flipped|အပေါ်အသင်းပြောင်း/i.test(m.discrepancyNote || "")) {
+      bodySide = "flip";
+    } else {
+      const localAwayFav = Boolean(m.local?.awayOdds?.trim() && !m.local?.handicap?.trim());
+      const onlineEasier = localAwayFav ? bodyGap > 0 : bodyGap < 0;
+      bodySide = onlineEasier ? "online" : "local";
+    }
+  }
+
+  if (bodySide && bodyPct !== null) {
+    if (bodySide === "flip") {
+      badges.push({
+        label: language === "mm" ? "Body · အပေါ်ပြောင်း" : "Body · Flip",
+        value: `Δ${bodyPct}%`,
+        tone: "flip",
+      });
+    } else if (bodySide === "even" || bodyPct === 0) {
+      badges.push({ label: "Body", value: "0%", tone: "even" });
+    } else if (bodySide === "online") {
+      badges.push({
+        label: "Body · Online",
+        value: `+${bodyPct}%`,
+        sub: `Local -${bodyPct}%`,
+        tone: "online",
+      });
+    } else {
+      badges.push({
+        label: "Body · Local",
+        value: `+${bodyPct}%`,
+        sub: `Online -${bodyPct}%`,
+        tone: "local",
+      });
+    }
+  }
+
+  const goalGap = typeof m.goalGapWater === "number" ? m.goalGapWater : null;
+  let goalSide = m.goalAdvantageSide ?? null;
+  let goalPct = typeof m.goalAdvantagePct === "number" ? m.goalAdvantagePct : goalGap !== null ? Math.round(Math.abs(goalGap)) : null;
+
+  if (!goalSide && goalGap !== null) {
+    goalSide = goalGap === 0 ? "even" : goalGap < 0 ? "online" : "local";
+  }
+
+  if (goalSide && goalPct !== null) {
+    if (goalSide === "even" || goalPct === 0) {
+      badges.push({ label: "Goal", value: "0%", tone: "even" });
+    } else if (goalSide === "online") {
+      badges.push({
+        label: "Goal · Online",
+        value: `+${goalPct}%`,
+        sub: `Local -${goalPct}%`,
+        tone: "online",
+      });
+    } else {
+      badges.push({
+        label: "Goal · Local",
+        value: `+${goalPct}%`,
+        sub: `Online -${goalPct}%`,
+        tone: "local",
+      });
+    }
+  }
+
+  return badges;
 }
 
 /**
@@ -915,8 +1091,16 @@ export default function App() {
   };
 
   // Input state (images kept in memory only so localStorage never overflows)
-  const [localImage, setLocalImage] = useState<string | null>(null);
-  const [onlineImage, setOnlineImage] = useState<string | null>(null);
+  const [localImages, setLocalImages] = useState<string[]>([]);
+  const [onlineImages, setOnlineImages] = useState<string[]>([]);
+  const localImage = localImages[0] ?? null;
+  const onlineImage = onlineImages[0] ?? null;
+  const [refImageIdx, setRefImageIdx] = useState(0);
+  const [localBatchStatus, setLocalBatchStatus] = useState<{ current: number; total: number } | null>(null);
+  const [onlineBatchStatus, setOnlineBatchStatus] = useState<{ current: number; total: number } | null>(null);
+  const localMoreInputRef = useRef<HTMLInputElement | null>(null);
+  const onlineMoreInputRef = useRef<HTMLInputElement | null>(null);
+  const historyImportRef = useRef<HTMLInputElement | null>(null);
   const [localText, setLocalText] = useState("");
   const [onlineText, setOnlineText] = useState("");
 
@@ -1528,38 +1712,55 @@ export default function App() {
       img.src = objectUrl;
     });
 
-  const applyScanImage = async (file: File, type: "local" | "online") => {
-    const dataUrl = await optimizeScanImage(file);
+  const applyScanImages = async (files: File[], type: "local" | "online") => {
+    const imageFiles = files.filter((f) => f.type.startsWith("image/"));
+    if (imageFiles.length === 0) return;
+    const dataUrls = (await Promise.all(imageFiles.slice(0, MAX_BATCH_IMAGES).map((f) => optimizeScanImage(f)))).filter(Boolean);
+    if (dataUrls.length === 0) return;
+    let clipped = imageFiles.length > MAX_BATCH_IMAGES;
     if (type === "local") {
-      setLocalImage(dataUrl);
+      setLocalImages((prev) => {
+        const next = [...prev, ...dataUrls];
+        if (next.length > MAX_BATCH_IMAGES) clipped = true;
+        return next.slice(0, MAX_BATCH_IMAGES);
+      });
     } else {
-      setOnlineImage(dataUrl);
+      setOnlineImages((prev) => {
+        const next = [...prev, ...dataUrls];
+        if (next.length > MAX_BATCH_IMAGES) clipped = true;
+        return next.slice(0, MAX_BATCH_IMAGES);
+      });
+    }
+    if (clipped) {
+      setToastMsg(
+        language === "mm"
+          ? `တစ်ကြိမ်လျှင် အများဆုံး ${MAX_BATCH_IMAGES} ပုံအထိသာ တင်နိုင်ပါသည်။`
+          : `Maximum ${MAX_BATCH_IMAGES} images per sheet.`
+      );
+      window.setTimeout(() => setToastMsg(null), 2600);
     }
   };
 
-  const readFileAsDataUrl = (file: File, type: "local" | "online") => {
-    void applyScanImage(file, type);
-  };
-
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>, type: "local" | "online") => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    readFileAsDataUrl(file, type);
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    void applyScanImages(files, type);
     e.target.value = "";
   };
 
   const handleImagePaste = (e: React.ClipboardEvent, type: "local" | "online") => {
     const items = e.clipboardData?.items;
     if (!items) return;
+    const pastedFiles: File[] = [];
     for (let i = 0; i < items.length; i++) {
       if (items[i].type.startsWith("image/")) {
         const file = items[i].getAsFile();
-        if (file) {
-          e.preventDefault();
-          readFileAsDataUrl(file, type);
-          break;
-        }
+        if (file) pastedFiles.push(file);
       }
+    }
+    if (pastedFiles.length > 0) {
+      e.preventDefault();
+      void applyScanImages(pastedFiles, type);
     }
   };
 
@@ -1614,8 +1815,27 @@ export default function App() {
     return applySavedTeamNames(normalizeRows(data.scannedMatches));
   };
 
+  const executeBatchScan = async (
+    images: string[],
+    text: string,
+    type: "local" | "online",
+    onProgress?: (current: number, total: number) => void
+  ): Promise<ScannedMatch[]> => {
+    if (images.length <= 1) {
+      if (images.length === 1) onProgress?.(1, 1);
+      return executeScan(images[0] ?? null, text, type);
+    }
+    const batches: ScannedMatch[][] = [];
+    for (let i = 0; i < images.length; i++) {
+      onProgress?.(i + 1, images.length);
+      const batchRows = await executeScan(images[i], i === 0 ? text : "", type);
+      batches.push(batchRows);
+    }
+    return applySavedTeamNames(mergeScannedBatches(batches));
+  };
+
   const handleScanLocal = async () => {
-    if (!localImage && !localText.trim()) {
+    if (localImages.length === 0 && !localText.trim()) {
       setError(
         language === "mm"
           ? "ကျေးဇူးပြု၍ Local ကြေးစာရွက် (ပုံ သို့မဟုတ် စာသား) ထည့်သွင်းပါ။"
@@ -1624,23 +1844,28 @@ export default function App() {
       return;
     }
     setLoadingLocal(true);
+    setLocalBatchStatus(localImages.length > 1 ? { current: 1, total: localImages.length } : null);
     setError(null);
     try {
-      const matches = await executeScan(localImage, localText, "local");
+      const matches = await executeBatchScan(localImages, localText, "local", (current, total) => {
+        if (total > 1) setLocalBatchStatus({ current, total });
+      });
       setLocalScanned(matches);
       safeSetLocalStorage("odds_local_scanned", JSON.stringify(matches));
       if (localText) safeSetLocalStorage("odds_local_text", localText);
       setScanSubTab("local");
+      setRefImageIdx(0);
       setActiveTab("scan");
     } catch (err: any) {
       setError(err.message || "Local Scan error");
     } finally {
       setLoadingLocal(false);
+      setLocalBatchStatus(null);
     }
   };
 
   const handleScanOnline = async () => {
-    if (!onlineImage && !onlineText.trim()) {
+    if (onlineImages.length === 0 && !onlineText.trim()) {
       setError(
         language === "mm"
           ? "ကျေးဇူးပြု၍ Online ကြေးစာရွက် (ပုံ သို့မဟုတ် စာသား) ထည့်သွင်းပါ။"
@@ -1649,23 +1874,28 @@ export default function App() {
       return;
     }
     setLoadingOnline(true);
+    setOnlineBatchStatus(onlineImages.length > 1 ? { current: 1, total: onlineImages.length } : null);
     setError(null);
     try {
-      const matches = await executeScan(onlineImage, onlineText, "online");
+      const matches = await executeBatchScan(onlineImages, onlineText, "online", (current, total) => {
+        if (total > 1) setOnlineBatchStatus({ current, total });
+      });
       setOnlineScanned(matches);
       safeSetLocalStorage("odds_online_scanned", JSON.stringify(matches));
       if (onlineText) safeSetLocalStorage("odds_online_text", onlineText);
       setScanSubTab("online");
+      setRefImageIdx(0);
       setActiveTab("scan");
     } catch (err: any) {
       setError(err.message || "Online Scan error");
     } finally {
       setLoadingOnline(false);
+      setOnlineBatchStatus(null);
     }
   };
 
   const handleScanBoth = async () => {
-    if ((!localImage && !localText.trim()) || (!onlineImage && !onlineText.trim())) {
+    if ((localImages.length === 0 && !localText.trim()) || (onlineImages.length === 0 && !onlineText.trim())) {
       setError(
         language === "mm"
           ? "Scan Both အတွက် Local နှင့် Online စာရွက်နှစ်ခုလုံး ပူးတွဲတင်ပေးရန် လိုအပ်ပါသည်။"
@@ -1674,11 +1904,17 @@ export default function App() {
       return;
     }
     setLoadingBoth(true);
+    setLocalBatchStatus(localImages.length > 1 ? { current: 1, total: localImages.length } : null);
+    setOnlineBatchStatus(onlineImages.length > 1 ? { current: 1, total: onlineImages.length } : null);
     setError(null);
     try {
       const [localMatches, onlineMatches] = await Promise.all([
-        executeScan(localImage, localText, "local"),
-        executeScan(onlineImage, onlineText, "online"),
+        executeBatchScan(localImages, localText, "local", (current, total) => {
+          if (total > 1) setLocalBatchStatus({ current, total });
+        }),
+        executeBatchScan(onlineImages, onlineText, "online", (current, total) => {
+          if (total > 1) setOnlineBatchStatus({ current, total });
+        }),
       ]);
 
       setLocalScanned(localMatches);
@@ -1689,11 +1925,14 @@ export default function App() {
       if (onlineText) safeSetLocalStorage("odds_online_text", onlineText);
 
       setScanSubTab("local");
+      setRefImageIdx(0);
       setActiveTab("scan");
     } catch (err: any) {
       setError(err.message || "Scan Both error");
     } finally {
       setLoadingBoth(false);
+      setLocalBatchStatus(null);
+      setOnlineBatchStatus(null);
     }
   };
 
@@ -2283,14 +2522,213 @@ export default function App() {
     }
     setLocalScanned([]);
     setOnlineScanned([]);
-    setLocalImage(null);
-    setOnlineImage(null);
+    setLocalImages([]);
+    setOnlineImages([]);
+    setRefImageIdx(0);
     setLocalText("");
     setOnlineText("");
     safeRemoveLocalStorage("odds_local_scanned");
     safeRemoveLocalStorage("odds_online_scanned");
     safeRemoveLocalStorage("odds_local_text");
     safeRemoveLocalStorage("odds_online_text");
+  };
+
+  const handleExportScanCsv = () => {
+    if (currentScannedList.length === 0) return;
+    const dateSlug = new Date().toISOString().slice(0, 10);
+    const headers =
+      scanSubTab === "local"
+        ? ["League", "Time", "Home Team", "Body 1", "Away Team", "Body 2", "G Up", "G Down"]
+        : ["League", "Time", "Home Team", "Home Body", "Away Team", "Away Body", "Goal Line", "Over", "Under"];
+    const lines = [
+      headers.map(escapeCsvCell).join(","),
+      ...currentScannedList.map((r) => {
+        const homeArrow = r.homeHasArrow ? " ↑" : "";
+        const awayArrow = r.awayHasArrow ? " ↑" : "";
+        const cells =
+          scanSubTab === "local"
+            ? [
+                r.league || "",
+                r.time || "",
+                `${r.homeTeam || ""}${homeArrow}`,
+                r.handicap || r.homeOdds || "",
+                `${r.awayTeam || ""}${awayArrow}`,
+                r.awayOdds || "",
+                r.goalLine || r.overOdds || "",
+                r.goalDown || r.underOdds || "",
+              ]
+            : [
+                r.league || "",
+                r.time || "",
+                `${r.homeTeam || ""}${homeArrow}`,
+                r.handicap || r.homeOdds || "",
+                `${r.awayTeam || ""}${awayArrow}`,
+                r.awayOdds || "",
+                r.goalLine || "",
+                r.overOdds || "",
+                r.underOdds || "",
+              ];
+        return cells.map(escapeCsvCell).join(",");
+      }),
+    ];
+    downloadBlobFile(
+      `${scanSubTab}-odds-${dateSlug}.csv`,
+      `\uFEFF${lines.join("\n")}`,
+      "text/csv;charset=utf-8;"
+    );
+    setToastMsg(language === "mm" ? "CSV ဖိုင် ထုတ်ပြီးပါပြီ" : "Exported CSV");
+    window.setTimeout(() => setToastMsg(null), 2200);
+  };
+
+  const handleExportCompareCsv = () => {
+    if (!result || !Array.isArray(result.matches) || result.matches.length === 0) return;
+    const dateSlug = new Date().toISOString().slice(0, 10);
+    const headers = [
+      "Time",
+      "Home Team",
+      "Away Team",
+      "Local Body",
+      "Local Home",
+      "Local Away",
+      "Local G Up",
+      "Local G Down",
+      "Online Body",
+      "Online Home",
+      "Online Away",
+      "Online Goal",
+      "Online Over",
+      "Online Under",
+      "Status",
+      "Body Edge",
+      "Goal Edge",
+      "Analysis",
+    ];
+    const lines = [
+      headers.map(escapeCsvCell).join(","),
+      ...result.matches.map((m) => {
+        const badges = resolveWaterBadges(m, language);
+        const bodyBadge = badges.find((b) => b.label.startsWith("Body"));
+        const goalBadge = badges.find((b) => b.label.startsWith("Goal"));
+        const statusText =
+          m.status === "UNMATCHED_ONLINE"
+            ? "Unmatched"
+            : m.hasDiscrepancy
+              ? "Discrepant"
+              : "Matched";
+        return [
+          m.time || "",
+          m.homeTeam || "",
+          m.awayTeam || "",
+          m.local?.handicap || "",
+          m.local?.homeOdds || "",
+          m.local?.awayOdds || "",
+          m.local?.goalLine || "",
+          m.local?.goalDown || "",
+          m.online?.handicap || "",
+          m.online?.homeOdds || "",
+          m.online?.awayOdds || "",
+          m.online?.goalLine || "",
+          m.online?.overOdds || "",
+          m.online?.underOdds || "",
+          statusText,
+          bodyBadge ? `${bodyBadge.label} ${bodyBadge.value}` : "",
+          goalBadge ? `${goalBadge.label} ${goalBadge.value}` : "",
+          m.discrepancyNote || "",
+        ]
+          .map(escapeCsvCell)
+          .join(",");
+      }),
+    ];
+    downloadBlobFile(
+      `odds-comparison-${dateSlug}.csv`,
+      `\uFEFF${lines.join("\n")}`,
+      "text/csv;charset=utf-8;"
+    );
+    setToastMsg(language === "mm" ? "Comparison CSV ထုတ်ပြီးပါပြီ" : "Exported comparison CSV");
+    window.setTimeout(() => setToastMsg(null), 2200);
+  };
+
+  const handleExportHistoryBackup = () => {
+    const dateSlug = new Date().toISOString().slice(0, 10);
+    const payload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      history,
+      localScanned,
+      onlineScanned,
+      result,
+    };
+    downloadBlobFile(
+      `odds-history-backup-${dateSlug}.json`,
+      JSON.stringify(payload, null, 2),
+      "application/json;charset=utf-8;"
+    );
+    setToastMsg(
+      language === "mm"
+        ? `Backup ဖိုင် ထုတ်ပြီးပါပြီ (မှတ်တမ်း ${history.length} ခု)`
+        : `Backup exported (${history.length} records)`
+    );
+    window.setTimeout(() => setToastMsg(null), 2400);
+  };
+
+  const handleImportHistoryBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const rawList = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.history)
+          ? parsed.history
+          : null;
+      if (!rawList) {
+        throw new Error(language === "mm" ? "Backup JSON ပုံစံ မမှန်ပါ။" : "Invalid backup JSON format.");
+      }
+      const validItems: SavedHistoryItem[] = rawList
+        .filter((item: any) => item && typeof item === "object" && item.result && Array.isArray(item.result.matches))
+        .map((item: any, idx: number) => ({
+          id: String(item.id || `imported-${Date.now()}-${idx}`),
+          date: String(item.date || new Date().toLocaleString()),
+          summary: String(item.summary || item.result?.summary || ""),
+          count: Number.isFinite(Number(item.count)) ? Number(item.count) : item.result.matches.length,
+          result: item.result,
+          localScanned: Array.isArray(item.localScanned) ? normalizeRows(item.localScanned) : [],
+          onlineScanned: Array.isArray(item.onlineScanned) ? normalizeRows(item.onlineScanned) : [],
+        }));
+
+      const mergedMap = new Map<string, SavedHistoryItem>();
+      [...validItems, ...history].forEach((item) => {
+        if (!mergedMap.has(item.id)) mergedMap.set(item.id, item);
+      });
+      const mergedHistory = Array.from(mergedMap.values()).slice(0, 25);
+      setHistory(mergedHistory);
+      safeSetLocalStorage("odds_saved_history_tables_v3", JSON.stringify(mergedHistory));
+
+      if (localScanned.length === 0 && Array.isArray(parsed?.localScanned) && parsed.localScanned.length > 0) {
+        const normalizedLocal = normalizeRows(parsed.localScanned);
+        setLocalScanned(normalizedLocal);
+        safeSetLocalStorage("odds_local_scanned", JSON.stringify(normalizedLocal));
+      }
+      if (onlineScanned.length === 0 && Array.isArray(parsed?.onlineScanned) && parsed.onlineScanned.length > 0) {
+        const normalizedOnline = normalizeRows(parsed.onlineScanned);
+        setOnlineScanned(normalizedOnline);
+        safeSetLocalStorage("odds_online_scanned", JSON.stringify(normalizedOnline));
+      }
+      if (!result && parsed?.result && Array.isArray(parsed.result.matches)) {
+        setResult(parsed.result);
+      }
+
+      setToastMsg(
+        language === "mm"
+          ? `Backup ပြန်တင်ပြီးပါပြီ (မှတ်တမ်း ${validItems.length} ခု)`
+          : `Imported ${validItems.length} history record(s)`
+      );
+      window.setTimeout(() => setToastMsg(null), 2600);
+    } catch (err: any) {
+      setError(err?.message || (language === "mm" ? "Backup ဖိုင် ဖတ်မရပါ။" : "Failed to read backup JSON."));
+    }
   };
 
   const clearHistory = () => {
@@ -2440,7 +2878,9 @@ export default function App() {
   };
 
   const currentScannedList = scanSubTab === "local" ? localScanned : onlineScanned;
-  const currentReferenceImage = scanSubTab === "local" ? localImage : onlineImage;
+  const currentReferenceImages = scanSubTab === "local" ? localImages : onlineImages;
+  const safeRefImageIdx = Math.min(refImageIdx, Math.max(0, currentReferenceImages.length - 1));
+  const currentReferenceImage = currentReferenceImages[safeRefImageIdx] ?? null;
 
   /**
    * The sheet prints an "↑" immediately to the RIGHT of the team name that owns
@@ -2746,31 +3186,77 @@ export default function App() {
                     }`}
                   >
                     <input
+                      ref={localMoreInputRef}
                       type="file"
                       accept="image/*"
+                      multiple
                       onChange={(e) => handleImageUpload(e, "local")}
                       className="absolute inset-0 opacity-0 cursor-pointer"
                     />
-                    {localImage ? (
-                      <div className="space-y-2.5 relative z-10 pointer-events-none">
-                        <img
-                          src={localImage}
-                          alt="Local"
-                          className="max-h-40 mx-auto rounded object-contain border border-slate-700"
-                        />
-                        <div className="flex items-center justify-center gap-3 pointer-events-auto">
-                          <p className={`text-sm font-medium ${goodText}`}>
-                            {language === "mm" ? "ပုံတင်ပြီးပါပြီ" : "Image uploaded"}
+                    {localImages.length > 0 ? (
+                      <div className="space-y-3 relative z-10 pointer-events-none">
+                        {localImages.length === 1 ? (
+                          <img
+                            src={localImages[0]}
+                            alt="Local"
+                            className="max-h-40 mx-auto rounded object-contain border border-slate-700"
+                          />
+                        ) : (
+                          <div className="grid grid-cols-3 gap-2 pointer-events-auto">
+                            {localImages.map((src, idx) => (
+                              <div key={idx} className="relative group rounded-lg overflow-hidden border border-slate-700 bg-slate-950">
+                                <img src={src} alt={`Local ${idx + 1}`} className="h-24 w-full object-cover" />
+                                <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] font-mono text-emerald-300">
+                                  #{idx + 1}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setLocalImages((prev) => prev.filter((_, i) => i !== idx));
+                                  }}
+                                  className="absolute top-1 right-1 p-1 rounded bg-red-600/90 text-white hover:bg-red-500"
+                                  title={language === "mm" ? "ဖယ်ရှားရန်" : "Remove"}
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center justify-center gap-2 pointer-events-auto">
+                          <p className={`text-xs font-medium ${goodText}`}>
+                            {language === "mm"
+                              ? `${localImages.length} ပုံ တင်ပြီး (${MAX_BATCH_IMAGES} ပုံအထိ)`
+                              : `${localImages.length} image(s) queued`}
                           </p>
+                          {localImages.length < MAX_BATCH_IMAGES && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                localMoreInputRef.current?.click();
+                              }}
+                              className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                                isLight
+                                  ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
+                                  : "bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30"
+                              }`}
+                            >
+                              + {language === "mm" ? "ပုံထပ်ထည့်" : "Add more"}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setLocalImage(null);
+                              setLocalImages([]);
                             }}
                             className="px-2.5 py-1 rounded-lg text-xs bg-red-500/15 text-red-400 hover:bg-red-500/25"
                           >
-                            {language === "mm" ? "ပုံဖယ်ရန်" : "Remove"}
+                            {localImages.length > 1
+                              ? language === "mm" ? "အားလုံးဖယ်" : "Clear all"
+                              : language === "mm" ? "ပုံဖယ်ရန်" : "Remove"}
                           </button>
                         </div>
                       </div>
@@ -2779,6 +3265,9 @@ export default function App() {
                         <ImageIcon className="w-8 h-8 mx-auto text-slate-400" />
                         <p className={`text-sm font-medium ${isLight ? "text-slate-700" : "text-slate-300"}`}>
                           {t("localUploadPrompt")}
+                        </p>
+                        <p className={`text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                          {language === "mm" ? "ပုံ ၂–၅ ပုံအထိ တစ်ပြိုင်နက် ရွေးချယ်တင်နိုင်သည်" : "Select up to 5 images at once"}
                         </p>
                       </div>
                     )}
@@ -2818,7 +3307,10 @@ export default function App() {
                         <>
                           <div className="flex items-center gap-2">
                             <Sparkles className={`w-4 h-4 animate-spin ${goodSoftText}`} />
-                            <span>{language === "mm" ? "Local စကန်ဖတ်နေသည်..." : "Scanning Local..."}</span>
+                            <span>
+                              {language === "mm" ? "Local စကန်ဖတ်နေသည်..." : "Scanning Local..."}
+                              {localBatchStatus ? ` (${localBatchStatus.current}/${localBatchStatus.total})` : ""}
+                            </span>
                             <span className="font-mono bg-emerald-500/20 px-2 py-0.5 rounded text-xs text-emerald-300">
                               {localProgress}%
                             </span>
@@ -2877,31 +3369,77 @@ export default function App() {
                     }`}
                   >
                     <input
+                      ref={onlineMoreInputRef}
                       type="file"
                       accept="image/*"
+                      multiple
                       onChange={(e) => handleImageUpload(e, "online")}
                       className="absolute inset-0 opacity-0 cursor-pointer"
                     />
-                    {onlineImage ? (
-                      <div className="space-y-2.5 relative z-10 pointer-events-none">
-                        <img
-                          src={onlineImage}
-                          alt="Online"
-                          className="max-h-40 mx-auto rounded object-contain border border-slate-700"
-                        />
-                        <div className="flex items-center justify-center gap-3 pointer-events-auto">
-                          <p className="text-sm text-sky-500 font-medium">
-                            {language === "mm" ? "ပုံတင်ပြီးပါပြီ" : "Image uploaded"}
+                    {onlineImages.length > 0 ? (
+                      <div className="space-y-3 relative z-10 pointer-events-none">
+                        {onlineImages.length === 1 ? (
+                          <img
+                            src={onlineImages[0]}
+                            alt="Online"
+                            className="max-h-40 mx-auto rounded object-contain border border-slate-700"
+                          />
+                        ) : (
+                          <div className="grid grid-cols-3 gap-2 pointer-events-auto">
+                            {onlineImages.map((src, idx) => (
+                              <div key={idx} className="relative group rounded-lg overflow-hidden border border-slate-700 bg-slate-950">
+                                <img src={src} alt={`Online ${idx + 1}`} className="h-24 w-full object-cover" />
+                                <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] font-mono text-sky-300">
+                                  #{idx + 1}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOnlineImages((prev) => prev.filter((_, i) => i !== idx));
+                                  }}
+                                  className="absolute top-1 right-1 p-1 rounded bg-red-600/90 text-white hover:bg-red-500"
+                                  title={language === "mm" ? "ဖယ်ရှားရန်" : "Remove"}
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center justify-center gap-2 pointer-events-auto">
+                          <p className="text-xs text-sky-500 font-medium">
+                            {language === "mm"
+                              ? `${onlineImages.length} ပုံ တင်ပြီး (${MAX_BATCH_IMAGES} ပုံအထိ)`
+                              : `${onlineImages.length} image(s) queued`}
                           </p>
+                          {onlineImages.length < MAX_BATCH_IMAGES && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onlineMoreInputRef.current?.click();
+                              }}
+                              className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                                isLight
+                                  ? "bg-sky-100 text-sky-800 hover:bg-sky-200"
+                                  : "bg-sky-500/20 text-sky-300 hover:bg-sky-500/30"
+                              }`}
+                            >
+                              + {language === "mm" ? "ပုံထပ်ထည့်" : "Add more"}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setOnlineImage(null);
+                              setOnlineImages([]);
                             }}
                             className="px-2.5 py-1 rounded-lg text-xs bg-red-500/15 text-red-400 hover:bg-red-500/25"
                           >
-                            {language === "mm" ? "ပုံဖယ်ရန်" : "Remove"}
+                            {onlineImages.length > 1
+                              ? language === "mm" ? "အားလုံးဖယ်" : "Clear all"
+                              : language === "mm" ? "ပုံဖယ်ရန်" : "Remove"}
                           </button>
                         </div>
                       </div>
@@ -2910,6 +3448,9 @@ export default function App() {
                         <ImageIcon className="w-8 h-8 mx-auto text-slate-400" />
                         <p className={`text-sm font-medium ${isLight ? "text-slate-700" : "text-slate-300"}`}>
                           {t("onlineUploadPrompt")}
+                        </p>
+                        <p className={`text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                          {language === "mm" ? "ပုံ ၂–၅ ပုံအထိ တစ်ပြိုင်နက် ရွေးချယ်တင်နိုင်သည်" : "Select up to 5 images at once"}
                         </p>
                       </div>
                     )}
@@ -2946,7 +3487,10 @@ export default function App() {
                         <>
                           <div className="flex items-center gap-2">
                             <Sparkles className="w-4 h-4 animate-spin text-sky-400" />
-                            <span>{language === "mm" ? "Online စကန်ဖတ်နေသည်..." : "Scanning Online..."}</span>
+                            <span>
+                              {language === "mm" ? "Online စကန်ဖတ်နေသည်..." : "Scanning Online..."}
+                              {onlineBatchStatus ? ` (${onlineBatchStatus.current}/${onlineBatchStatus.total})` : ""}
+                            </span>
                             <span className="font-mono bg-sky-500/20 px-2 py-0.5 rounded text-xs text-sky-300">
                               {onlineProgress}%
                             </span>
@@ -3061,6 +3605,19 @@ export default function App() {
                       (and left the same way); there is no dedicated toggle. */}
 
                   <button
+                    onClick={handleExportScanCsv}
+                    disabled={currentScannedList.length === 0}
+                    className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                      isLight
+                        ? "bg-slate-200 text-slate-800 hover:bg-slate-300"
+                        : "bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700"
+                    }`}
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>{language === "mm" ? "CSV ထုတ်ရန်" : "Export CSV"}</span>
+                  </button>
+
+                  <button
                     onClick={clearScannedData}
                     title={language === "mm" ? "စကန်ဒေတာများ ဖျက်မည်" : "Clear Scanned Data"}
                     className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${
@@ -3079,7 +3636,10 @@ export default function App() {
                     }`}
                   >
                     <button
-                      onClick={() => setScanSubTab("local")}
+                      onClick={() => {
+                        setScanSubTab("local");
+                        setRefImageIdx(0);
+                      }}
                       className={`px-4 py-2 rounded-xl text-xs font-bold transition ${
                         scanSubTab === "local"
                           ? "bg-emerald-500 text-slate-950 shadow-sm"
@@ -3091,7 +3651,10 @@ export default function App() {
                       Local Baseline ({localScanned.length})
                     </button>
                     <button
-                      onClick={() => setScanSubTab("online")}
+                      onClick={() => {
+                        setScanSubTab("online");
+                        setRefImageIdx(0);
+                      }}
                       className={`px-4 py-2 rounded-xl text-xs font-bold transition ${
                         scanSubTab === "online"
                           ? "bg-sky-500 text-slate-950 shadow-sm"
@@ -3112,10 +3675,32 @@ export default function App() {
                     isLight ? "bg-white border-slate-200" : "bg-slate-900 border-slate-800"
                   }`}
                 >
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-semibold text-sky-400">
-                      {scanSubTab === "local" ? "Local Baseline Image" : "Online Website Image"}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-sky-400">
+                        {scanSubTab === "local" ? "Local Baseline Image" : "Online Website Image"}
+                      </span>
+                      {currentReferenceImages.length > 1 && (
+                        <div className="flex items-center gap-1">
+                          {currentReferenceImages.map((_, idx) => (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => setRefImageIdx(idx)}
+                              className={`px-2 py-0.5 rounded text-xs font-mono font-bold transition ${
+                                safeRefImageIdx === idx
+                                  ? "bg-sky-500 text-slate-950"
+                                  : isLight
+                                    ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
+                                    : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                              }`}
+                            >
+                              #{idx + 1}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                     <button
                       onClick={() => setShowReferenceImage(false)}
                       className="text-xs text-slate-400 hover:text-slate-200"
@@ -3723,25 +4308,38 @@ export default function App() {
                       : "Side-by-side comparison table"}
                   </p>
                 </div>
-                <div className="flex items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
                   {result && (
-                    <button
-                      onClick={handleCopyComparisonSummary}
-                      className={`px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 transition ${
-                        isLight
-                          ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
-                          : "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30"
-                      }`}
-                    >
-                      {copiedSummary ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                      {copiedSummary
-                        ? language === "mm"
-                          ? "Copy ကူးပြီးပါပြီ"
-                          : "Copied"
-                        : language === "mm"
-                        ? "Summary Copy ကူးရန်"
-                        : "Copy Summary"}
-                    </button>
+                    <>
+                      <button
+                        onClick={handleExportCompareCsv}
+                        className={`px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 transition ${
+                          isLight
+                            ? "bg-slate-200 text-slate-800 hover:bg-slate-300"
+                            : "bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700"
+                        }`}
+                      >
+                        <Download className="w-4 h-4" />
+                        {language === "mm" ? "CSV ထုတ်ရန်" : "Export CSV"}
+                      </button>
+                      <button
+                        onClick={handleCopyComparisonSummary}
+                        className={`px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 transition ${
+                          isLight
+                            ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
+                            : "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30"
+                        }`}
+                      >
+                        {copiedSummary ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                        {copiedSummary
+                          ? language === "mm"
+                            ? "Copy ကူးပြီးပါပြီ"
+                            : "Copied"
+                          : language === "mm"
+                          ? "Summary Copy ကူးရန်"
+                          : "Copy Summary"}
+                      </button>
+                    </>
                   )}
                   <button
                     onClick={() => setActiveTab("scan")}
@@ -3936,14 +4534,44 @@ export default function App() {
                                     isLight ? "text-slate-700" : "text-slate-200"
                                   }`}
                                 >
+                                  {(() => {
+                                    const badges = resolveWaterBadges(m, language);
+                                    if (badges.length === 0) return null;
+                                    return (
+                                      <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+                                        {badges.map((badge, bIdx) => (
+                                          <span
+                                            key={bIdx}
+                                            title={badge.sub || undefined}
+                                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-mono font-bold border ${
+                                              badge.tone === "online"
+                                                ? isLight
+                                                  ? "bg-sky-50 text-sky-700 border-sky-200"
+                                                  : "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                                                : badge.tone === "local"
+                                                  ? isLight
+                                                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                                    : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                                  : badge.tone === "flip"
+                                                    ? isLight
+                                                      ? "bg-red-50 text-red-700 border-red-200"
+                                                      : "bg-red-500/15 text-red-300 border-red-500/30"
+                                                    : isLight
+                                                      ? "bg-slate-100 text-slate-600 border-slate-200"
+                                                      : "bg-slate-800 text-slate-300 border-slate-700"
+                                            }`}
+                                          >
+                                            <span className="font-sans font-semibold">{badge.label}</span>
+                                            <span>{badge.value}</span>
+                                            {badge.sub && (
+                                              <span className="opacity-70 font-normal text-[11px]">({badge.sub})</span>
+                                            )}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    );
+                                  })()}
                                   <div>{m.discrepancyNote || "-"}</div>
-                                  {(typeof m.bodyGapWater === "number" || typeof m.goalGapWater === "number") && (
-                                    <div className={`mt-1 text-xs font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-                                      {typeof m.bodyGapWater === "number" && `Body Δ ${Math.abs(Math.round(m.bodyGapWater))}%`}
-                                      {typeof m.bodyGapWater === "number" && typeof m.goalGapWater === "number" && " · "}
-                                      {typeof m.goalGapWater === "number" && `Goal Δ ${Math.abs(Math.round(m.goalGapWater))}%`}
-                                    </div>
-                                  )}
                                 </td>
                               </tr>
                             ))}
@@ -3959,7 +4587,7 @@ export default function App() {
           {/* TAB 4: SAVED HISTORY */}
           {activeTab === "history" && (
             <div className="space-y-6 animate-fadeIn">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className={`font-bold text-base ${isLight ? "text-slate-900" : "text-white"}`}>
                     {t("history")}
@@ -3970,15 +4598,48 @@ export default function App() {
                       : "Previously saved comparison records"}
                   </p>
                 </div>
-                {history.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={historyImportRef}
+                    type="file"
+                    accept="application/json,.json"
+                    onChange={handleImportHistoryBackup}
+                    className="hidden"
+                  />
                   <button
-                    onClick={clearHistory}
-                    className="h-btn px-btn-x rounded-btn bg-red-500/10 text-red-500 text-sm hover:bg-red-500/20 transition flex items-center gap-2 font-bold"
+                    type="button"
+                    onClick={handleExportHistoryBackup}
+                    className={`h-btn px-btn-x rounded-btn text-sm transition flex items-center gap-2 font-semibold ${
+                      isLight
+                        ? "bg-slate-200 text-slate-800 hover:bg-slate-300"
+                        : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                    }`}
                   >
-                    <Trash2 className="w-4 h-4" />
-                    {t("clearHistory")}
+                    <Download className="w-4 h-4" />
+                    {language === "mm" ? "Backup ထုတ်ရန်" : "Export Backup"}
                   </button>
-                )}
+                  <button
+                    type="button"
+                    onClick={() => historyImportRef.current?.click()}
+                    className={`h-btn px-btn-x rounded-btn text-sm transition flex items-center gap-2 font-semibold ${
+                      isLight
+                        ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
+                        : "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30"
+                    }`}
+                  >
+                    <Upload className="w-4 h-4" />
+                    {language === "mm" ? "Backup ပြန်တင်ရန်" : "Import Backup"}
+                  </button>
+                  {history.length > 0 && (
+                    <button
+                      onClick={clearHistory}
+                      className="h-btn px-btn-x rounded-btn bg-red-500/10 text-red-500 text-sm hover:bg-red-500/20 transition flex items-center gap-2 font-bold"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      {t("clearHistory")}
+                    </button>
+                  )}
+                </div>
               </div>
 
               {historySearchText && (
