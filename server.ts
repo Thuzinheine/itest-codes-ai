@@ -436,6 +436,7 @@ const DEFAULT_GEMINI_MODELS = [
   "gemini-3.8-flash",
   "gemini-3.6-flash",
   "gemini-3.5-flash-lite",
+  "gemini-4-hydrogen",
   "gemini-2.5-flash-lite",
 ];
 
@@ -522,7 +523,7 @@ function resolveScanMode(value?: string): ScanMode {
 
 // Model quirks: gemini-3.8-flash has no "minimal" level, and 2.5 models take a
 // token budget instead of a level.
-const MINIMAL_CAPABLE = /gemini-3\.(5|6|7)-flash|flash-lite|flash-preview/;
+const MINIMAL_CAPABLE = /gemini-3\.(5|6|7)|gemini-4|flash-lite|flash-preview/;
 
 function thinkingConfigFor(model: string, level: string) {
   if (/^gemini-2\.5/.test(model)) {
@@ -1265,11 +1266,13 @@ export async function createApp(
    */
   app.get("/api/sheet-status", teamNamesLimiter, (_req, res) => {
     const configured = String(process.env.TEAM_SHEETS_WRITE_TOKEN || "").trim();
-    const connected = Boolean(String(process.env.TEAM_SHEETS_WEB_APP_URL || "").trim() && configured);
+    const hasWebAppUrl = Boolean(String(process.env.TEAM_SHEETS_WEB_APP_URL || "").trim());
+    const hasToken = Boolean(configured);
+    const connected = Boolean(hasWebAppUrl && hasToken);
     // Only "auto" hides the key field; a literal token (even one spelled
     // "open") is still typed by hand, so the dialog must offer the mode.
     const saveMode = configured === "auto" ? "auto" : configured ? "key" : "";
-    res.json({ ok: true, connected, saveMode });
+    res.json({ ok: true, connected, hasWebAppUrl, hasToken, saveMode });
   });
 
   // Canonical team spellings used to correct scans.
@@ -1360,7 +1363,29 @@ export async function createApp(
         return res.status(400).json({ error: "AI ဝန်ဆောင်မှု ရွေးချယ်မှု မမှန်ပါ။" });
       }
 
-      const prompt = `Create a roster of the current teams in the football competition "${leagueName}"${seasonName ? ` for the ${seasonName} season` : ""}.
+      const normalizedLeagueQuery = leagueName.replace(/\s+/g, "");
+      const leagueHint =
+        /ပြင်သစ်|french\s*ligue|^လီဂူ(?!း?ဝမ်း)|^လီဂူးဝမ်း/i.test(normalizedLeagueQuery)
+          ? "France Ligue 1"
+          : /အင်္ဂလန်|ပရီမီယာ/i.test(normalizedLeagueQuery)
+          ? "England Premier League"
+          : /စပိန်|လာလီဂါ/i.test(normalizedLeagueQuery)
+          ? "Spain La Liga"
+          : /အီတလီ|စီးရီးအေ/i.test(normalizedLeagueQuery)
+          ? "Italy Serie A"
+          : /ဂျာမန်|ဘွန်ဒစ်လီဂါ/i.test(normalizedLeagueQuery)
+          ? "Germany Bundesliga"
+          : /ချန်ပီယံလိဂ်/i.test(normalizedLeagueQuery)
+          ? "UEFA Champions League"
+          : /ယူရိုပါလိဂ်/i.test(normalizedLeagueQuery)
+          ? "UEFA Europa League"
+          : "";
+      const competitionLabel = leagueHint && !leagueName.toLowerCase().includes(leagueHint.toLowerCase())
+        ? `${leagueName} (${leagueHint})`
+        : leagueName;
+
+      const prompt = `Create a roster of the current teams in the football competition "${competitionLabel}"${seasonName ? ` for the ${seasonName} season` : ""}.
+Note: League names may be written in informal Burmese shorthand (for example, "ပြင်သစ်လီဂူ" means French Ligue 1, "စပိန်လာလီဂါ" means La Liga, "အီတလီစီးရီးအေ" means Serie A, "ဂျာမန်ဘွန်ဒစ်လီဂါ" means Bundesliga). Always interpret the Burmese league name accurately and return all clubs in that league.
 For each club, return:
 - "burmese": the primary Burmese-script name commonly printed on Myanmar football odds sheets (ကြေးစာရွက်), e.g. "အတာလန္တာ", "ဘိုလော့ဂ်နာ", "အာဆင်နယ်". Must be written in Myanmar script, not romanized.
 - "name": the clean standard English club name, e.g. "Atalanta", "Bologna", "Arsenal".
@@ -1398,30 +1423,25 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
             config: {
               responseMimeType: "application/json",
               responseSchema: teamListResponseSchema,
+              maxOutputTokens: 8192,
               systemInstruction: "You compile football club rosters and Burmese spellings. Return structured JSON only; the human will verify every suggestion.",
             },
           },
-          // Team-name generation is small compared with a sheet scan: a
-          // large thinking model can sit for 90s without answering. Keep the
-          // first reply short so the route fails over quickly and never leaves
-          // the Team Names spinner waiting a minute or more.
           {
             models: getTeamNameModelChain(),
             thinkingLevel: "minimal",
             maxRetries: 1,
-            // Keep the first response prompt: wait briefly for the primary and
-            // then race the next model. A long per-model timeout was consuming
-            // the whole chain budget on one slow model.
-            timeoutMs: 20_000,
-            totalBudgetMs: 35_000,
-            hedgeMs: Math.min(Number(process.env.SCAN_MODEL_FAILOVER_MS || 4000), 4_000),
+            timeoutMs: 30_000,
+            totalBudgetMs: 48_000,
+            hedgeMs: Math.min(Number(process.env.SCAN_MODEL_FAILOVER_MS || 5000), 5_000),
           }
         );
         raw = response.text || "";
-        // Structured output usually returns valid JSON, but a response that lands
-        // in `response` without text must not pass through as a blank model reply.
         if (!raw.trim()) {
-          const fallback = (response as any).text || (response as any).parsed || (response as any).output_text;
+          const partsText = Array.isArray((response as any).candidates?.[0]?.content?.parts)
+            ? (response as any).candidates[0].content.parts.map((p: any) => p?.text || "").join("")
+            : "";
+          const fallback = (response as any).text || partsText || (response as any).parsed || (response as any).output_text;
           raw = typeof fallback === "string" ? fallback : fallback ? JSON.stringify(fallback) : "";
         }
       }
@@ -1453,24 +1473,18 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
       }
       const englishKeys = new Set<string>();
       const teams: Array<{ name: string; burmese: string; aliases: string[] }> = [];
-      for (const [index, item] of parsed.teams.entries()) {
+      for (const item of parsed.teams) {
         const name = String(item?.name || "").normalize("NFC").replace(/\s+/g, " ").trim();
         const burmese = String(item?.burmese || "").normalize("NFC").replace(/\s+/g, " ").trim();
-        if (!name || name.length > 120 || !/[A-Za-z]/.test(name) || /^[=+\-@]/.test(name)) {
-          return res.status(502).json({ error: `AI စာရင်းရှိ အင်္ဂလိပ်အမည် နံပါတ် ${index + 1} မမှန်ပါ။` });
-        }
-        if (!burmese || burmese.length > 120 || !/[\u1000-\u109F]/.test(burmese) || /^[=+\-@]/.test(burmese)) {
-          return res.status(502).json({ error: `AI စာရင်းရှိ မြန်မာအမည် နံပါတ် ${index + 1} မမှန်ပါ။` });
-        }
+        if (!name || name.length > 120 || !/[A-Za-z]/.test(name) || /^[=+\-@]/.test(name)) continue;
+        if (!burmese || burmese.length > 120 || !/[\u1000-\u109F]/.test(burmese) || /^[=+\-@]/.test(burmese)) continue;
         const key = name.toLocaleLowerCase();
-        if (englishKeys.has(key)) {
-          return res.status(502).json({ error: `AI စာရင်းတွင် ထပ်နေသော အသင်းအမည် ပါရှိသည် — ${name}` });
-        }
+        if (englishKeys.has(key)) continue;
         englishKeys.add(key);
         const rawAliases = Array.isArray(item?.aliases)
           ? item.aliases
           : typeof item?.aliases === "string"
-          ? item.aliases.split(";")
+          ? item.aliases.split(/[;,]/)
           : [];
         const aliases: string[] = [];
         const seenAliases = new Set<string>([key, burmese.toLocaleLowerCase()]);
@@ -1483,7 +1497,10 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
         }
         teams.push({ name, burmese, aliases });
       }
-      return res.json({ league: leagueName, season: seasonName, teams });
+      if (!teams.length) {
+        return res.status(502).json({ error: "AI မှ မှန်ကန်သော အသင်းစာရင်း မရရှိပါ။ လိဂ်အမည်ကို ထပ်မံစစ်ဆေးပြီး ကြိုးစားပါ။" });
+      }
+      return res.json({ league: leagueHint || leagueName, season: seasonName, teams });
     } catch (err: any) {
       console.error("Team-list generation error:", err);
       try {
@@ -1507,24 +1524,31 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
   // The one exception is an Apps Script unlock ("u1.…"), which the browser may
   // redeem instead — that path needs TEAM_SHEETS_ALLOW_OPEN on the sheet.
   app.post("/api/save-team-names", teamSheetWriteLimiter, asyncRoute(async (req, res) => {
-    const webAppUrl = String(process.env.TEAM_SHEETS_WEB_APP_URL || "").trim();
+    const serverWebAppUrl = String(process.env.TEAM_SHEETS_WEB_APP_URL || "").trim();
+    const clientWebAppUrl = String(req.body?.webAppUrl || "").trim();
+    const webAppUrl = serverWebAppUrl || clientWebAppUrl;
     const configuredToken = String(process.env.TEAM_SHEETS_WRITE_TOKEN || "").trim();
     const autoMode = configuredToken === "auto";
-    if (!webAppUrl || !configuredToken) {
-      return res.status(503).json({ error: "Google Sheet ချိတ်ဆက်မှုကို ဆာဗာတွင် မသတ်မှတ်ရသေးပါ။" });
+    if (!webAppUrl) {
+      return res.status(503).json({
+        error: "Google Sheet ချိတ်ဆက်မှုကို ဆာဗာတွင် မသတ်မှတ်ရသေးပါ။ Apps Script Web App လိပ်စာ (https://script.google.com/macros/s/.../exec) ကို အတည်ပြုကွက်ထဲတွင် ထည့်ပါ။",
+      });
     }
 
     const unlockToken = String(req.body?.unlockToken || "").trim();
-    const suppliedToken = String(req.body?.approvalToken || "");
+    const explicit = String(req.body?.approvalToken || "").trim();
     // A signed unlock is only meaningful on a sheet that allows key-less saves.
     const redeemUnlock = !autoMode && /^u1\./.test(unlockToken);
-    if (!autoMode && !redeemUnlock) {
+    if (configuredToken && !autoMode && !redeemUnlock) {
       // An explicit key beats the server's own, so a rotated token still works
       // without a restart. An empty key means "use the server's".
-      const explicit = suppliedToken.trim();
       if (explicit && !secretEqual(configuredToken, explicit)) {
         return res.status(401).json({ error: "အတည်ပြုသော့ မမှန်ပါ။" });
       }
+    }
+    const outgoingToken = configuredToken || explicit;
+    if (!redeemUnlock && !outgoingToken) {
+      return res.status(400).json({ error: "အတည်ပြုသော့ (TEAM_SHEETS_WRITE_TOKEN) ထည့်ပါ — သို့မဟုတ် “သော့မပါဘဲ သိမ်းမည်” ကို ရွေးပါ။" });
     }
 
     const league = String(req.body?.league || "").normalize("NFC").replace(/\s+/g, " ").trim();
@@ -1596,8 +1620,13 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
     // misconfigured deployment must not be able to POST a stranger payload.
     const loopback = /^(127\.0\.0\.1|localhost|\[::1\])$/.test(endpoint.hostname);
     const isDevEndpoint = process.env.NODE_ENV !== "production" && loopback;
+    if (endpoint.hostname === "docs.google.com" && endpoint.pathname.includes("/spreadsheets/")) {
+      return res.status(400).json({
+        error: "Google Sheet ဖွင့်ကြည့်သည့် လိပ်စာ (docs.google.com) ဖြင့် တိုက်ရိုက်ရေးမရပါ။ Sheet ထဲက Extensions → Apps Script → Deploy → Web app မှ ရသော https://script.google.com/macros/s/.../exec လိပ်စာကို ထည့်ပါ။",
+      });
+    }
     if (!isDevEndpoint && (endpoint.protocol !== "https:" || endpoint.hostname !== "script.google.com" || !endpoint.pathname.startsWith("/macros/s/"))) {
-      return res.status(503).json({ error: "Apps Script Web App လိပ်စာကို မှန်ကန်စွာ ထည့်ပါ။" });
+      return res.status(503).json({ error: "Apps Script Web App လိပ်စာ (https://script.google.com/macros/s/.../exec) ကို မှန်ကန်စွာ ထည့်ပါ။" });
     }
 
     const controller = new AbortController();
@@ -1611,7 +1640,7 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify(redeemUnlock
           ? { action: "save", mode: "open", unlock: unlockToken, league, teams }
-          : { action: "save", token: configuredToken, league, teams }),
+          : { action: "save", token: outgoingToken, league, teams }),
         redirect: endpointIsLoopback ? "manual" : "follow",
         signal: controller.signal,
       });

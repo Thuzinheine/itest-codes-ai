@@ -341,6 +341,8 @@ const SETTINGS_KEY = "odds_app_settings";
 const TEAM_UNLOCK_KEY = "odds_team_sheet_unlock_v1";
 /** Remembers whether approved saves ask for the secret key or an unlock token. */
 const TEAM_SAVE_MODE_KEY = "odds_team_save_mode";
+/** Optional client-side Apps Script Web App URL when not configured on server. */
+const TEAM_WEB_APP_URL_KEY = "odds_team_sheet_web_app_url";
 /** API keys live apart from the rest of the settings so they can default to
  *  session-only storage instead of plaintext localStorage. */
 const SETTINGS_SECRETS_KEY = "odds_app_secrets";
@@ -962,6 +964,15 @@ export default function App() {
    * The server reported mode decides; localStorage only remembers the choice.
    */
   const [teamSaveMode, setTeamSaveMode] = useState<"auto" | "key" | "open" | null>(null);
+  const [sheetWebAppConfigured, setSheetWebAppConfigured] = useState(true);
+  const [teamWebAppUrl, setTeamWebAppUrl] = useState(() => {
+    try {
+      return localStorage.getItem(TEAM_WEB_APP_URL_KEY) || "";
+    } catch {
+      return "";
+    }
+  });
+  const [copiedSheetCsv, setCopiedSheetCsv] = useState(false);
   // Until the server answers, assume it writes for us: showing a key prompt
   // for a moment and then hiding it is worse than showing it late.
   const effectiveTeamSaveMode = teamSaveMode ?? "auto";
@@ -972,7 +983,9 @@ export default function App() {
         const res = await fetch("/api/sheet-status", { headers: { Accept: "application/json" }, cache: "no-store" });
         const data: any = await res.json();
         if (cancelled || !res.ok || data?.ok !== true) return;
-        const serverMode = data.saveMode === "key" || data.saveMode === "open" ? data.saveMode : "auto";
+        const hasUrl = typeof data.hasWebAppUrl === "boolean" ? data.hasWebAppUrl : Boolean(data.connected);
+        setSheetWebAppConfigured(hasUrl);
+        const serverMode = data.saveMode === "auto" ? "auto" : data.saveMode === "key" ? "key" : "";
         let stored: string | null = null;
         try {
           stored = localStorage.getItem(TEAM_SAVE_MODE_KEY);
@@ -980,10 +993,10 @@ export default function App() {
           stored = null;
         }
         // "auto" from the server is final. Otherwise let the user pick between
-        // typing the key and redeeming an unlock, but never re-ask for a token
-        // the server already proved it holds.
+        // typing the key and redeeming an unlock, defaulting to "key" when not configured.
         setTeamSaveMode(serverMode === "auto" ? "auto" : stored === "open" || stored === "key" ? stored : "key");
       } catch {
+        setSheetWebAppConfigured(false);
         setTeamSaveMode((current) => current ?? "key");
       }
     })();
@@ -1793,14 +1806,21 @@ export default function App() {
     const pool = activeTeamLeague ? open : leagueTeams;
     if (!teamSearchText) return pool.map((g) => ({ league: g.league, teams: g.teams }));
     return pool
-      .map((g) => ({
-        league: g.league,
-        teams: g.teams.filter(
-          (team) =>
-            team.name.toLowerCase().includes(teamSearchText) ||
-            team.aliases.some((alias) => alias.toLowerCase().includes(teamSearchText))
-        ),
-      }))
+      .map((g) => {
+        const leagueMatched =
+          g.league.toLowerCase().includes(teamSearchText) ||
+          Boolean(g.leagueAliases?.some((alias) => alias.toLowerCase().includes(teamSearchText)));
+        return {
+          league: g.league,
+          teams: leagueMatched
+            ? g.teams
+            : g.teams.filter(
+                (team) =>
+                  team.name.toLowerCase().includes(teamSearchText) ||
+                  team.aliases.some((alias) => alias.toLowerCase().includes(teamSearchText))
+              ),
+        };
+      })
       .filter((g) => g.teams.length > 0);
   })();
   const searchHitCount = filteredLeagueGroups.reduce((sum, g) => sum + g.teams.length, 0);
@@ -1997,7 +2017,7 @@ export default function App() {
       // The server already answers inside this budget, so an empty timeout
       // here always becomes a readable message in the Team Names panel.
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 42_000);
+      const timeout = setTimeout(() => controller.abort(), 55_000);
       let response: Response;
       try {
         response = await fetch("/api/generate-team-names", {
@@ -2052,6 +2072,29 @@ export default function App() {
       localStorage.setItem(TEAM_SAVE_MODE_KEY, mode);
     } catch {}
   };
+  const handleCopyTeamSuggestionsCsv = async () => {
+    const league = teamSuggestionsLeague.trim();
+    if (!league || !teamSuggestions.length) return;
+    const csvEscape = (val: string) => (/[",\n\r]/.test(val) ? `"${val.replace(/"/g, '""')}"` : val);
+    const lines = ["league,team,alias"];
+    for (const team of teamSuggestions) {
+      const canonical = team.burmese.trim() || team.name.trim();
+      if (!canonical) continue;
+      const allAliases = [team.name.trim(), ...team.aliases.map((a) => a.trim())]
+        .filter((a, idx, arr) => a && a.toLocaleLowerCase() !== canonical.toLocaleLowerCase() && arr.findIndex((x) => x.toLocaleLowerCase() === a.toLocaleLowerCase()) === idx);
+      for (const alias of allAliases) {
+        lines.push(`${csvEscape(league)},${csvEscape(canonical)},${csvEscape(alias)}`);
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setCopiedSheetCsv(true);
+      setTimeout(() => setCopiedSheetCsv(false), 2200);
+    } catch {
+      setTeamSaveError(language === "mm" ? "CSV ကို Copy ကူးမရပါ။" : "Could not copy CSV.");
+    }
+  };
+
   const saveApprovedTeamSuggestions = async () => {
     const league = teamSuggestionsLeague.trim();
     const cleanTeams = teamSuggestions.map((team) => ({
@@ -2066,9 +2109,18 @@ export default function App() {
       seen.add(key);
       return false;
     });
+    const customWebAppUrl = teamWebAppUrl.trim();
+    if (!sheetWebAppConfigured && !customWebAppUrl) {
+      setTeamSaveError(
+        language === "mm"
+          ? "Apps Script Web App လိပ်စာ (https://script.google.com/macros/s/.../exec) ကို ထည့်ပါ — သို့မဟုတ် အောက်က “CSV ကူးယူရန်” ဖြင့် Sheet ထဲ ထည့်ပါ။"
+          : "Enter your Apps Script Web App URL (https://script.google.com/macros/s/.../exec), or use “Copy CSV” below."
+      );
+      return;
+    }
     // "key" here means the user chose to type one; the server's own token is
     // sent by the route and never asked for.
-    const keyRequired = teamSaveMode === "key" && !teamUnlockToken;
+    const keyRequired = effectiveTeamSaveMode === "key" && !teamUnlockToken;
     if (!league || invalid || (keyRequired && !teamSaveToken.trim()) || !teamSuggestions.length) {
       // The dialog names its own missing piece: a blank key looks like a dead
       // button otherwise.
@@ -2090,13 +2142,18 @@ export default function App() {
     // key the user rotated by hand.
     const typed = teamSaveToken.trim();
     const approveWithUnlock = !/^u1\./.test(typed) ? false : true;
+    if (customWebAppUrl) {
+      try {
+        localStorage.setItem(TEAM_WEB_APP_URL_KEY, customWebAppUrl);
+      } catch {}
+    }
     try {
       const response = await fetch("/api/save-team-names", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(approveWithUnlock
-          ? { league, teams: cleanTeams, unlockToken: typed || teamUnlockToken }
-          : { league, teams: cleanTeams, approvalToken: typed, unlockToken: !typed ? teamUnlockToken : "" }),
+          ? { league, teams: cleanTeams, unlockToken: typed || teamUnlockToken, ...(customWebAppUrl ? { webAppUrl: customWebAppUrl } : {}) }
+          : { league, teams: cleanTeams, approvalToken: typed, unlockToken: !typed ? teamUnlockToken : "", ...(customWebAppUrl ? { webAppUrl: customWebAppUrl } : {}) }),
       });
       const { data, raw } = await readJson(response);
       if (!response.ok || !data?.ok) throw new Error(data?.error || describeBadResponse(response, raw));
@@ -4043,6 +4100,13 @@ export default function App() {
                     <input
                       value={teamListLeague}
                       onChange={(event) => { setTeamListLeague(event.target.value); setTeamSaveMessage(null); }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && teamListLeague.trim() && !teamGenerationLoading) {
+                          event.preventDefault();
+                          setTeamGenerationError(null);
+                          void generateTeamSuggestions();
+                        }
+                      }}
                       placeholder={language === "mm" ? "ဥပမာ — အင်္ဂလန် ပရီမီယာလိဂ်" : "e.g. English Premier League"}
                       maxLength={120}
                       className={`w-full rounded-xl px-3 py-2.5 text-sm border focus:outline-none focus:ring-1 focus:ring-emerald-400 ${
@@ -4316,6 +4380,31 @@ export default function App() {
                         </p>
                       )}
                     </div>
+                    {!sheetWebAppConfigured && (
+                      <label className="block space-y-1.5">
+                        <span className={`text-xs font-semibold ${isLight ? "text-slate-700" : "text-slate-300"}`}>
+                          {language === "mm" ? "Apps Script Web App လိပ်စာ (TEAM_SHEETS_WEB_APP_URL)" : "Apps Script Web App URL"}
+                        </span>
+                        <input
+                          type="url"
+                          value={teamWebAppUrl}
+                          onChange={(event) => {
+                            const val = event.target.value;
+                            setTeamWebAppUrl(val);
+                            try {
+                              localStorage.setItem(TEAM_WEB_APP_URL_KEY, val);
+                            } catch {}
+                          }}
+                          placeholder="https://script.google.com/macros/s/.../exec"
+                          className={`w-full rounded-xl px-3 py-2 text-xs border focus:outline-none focus:ring-1 focus:ring-blue-400 ${isLight ? "bg-white border-slate-300 text-slate-900" : "bg-slate-950 border-slate-700 text-slate-100"}`}
+                        />
+                        <span className={`block text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                          {language === "mm"
+                            ? "Google Sheet လိပ်စာ (docs.google.com) သက်သက်ဖြင့် ရေးမရပါ — Sheet ထဲက Extensions → Apps Script မှ Deploy လုပ်ထားသော /exec လိပ်စာကို ထည့်ပါ (သို့) CSV ကူးယူပါ။"
+                            : "A plain docs.google.com sheet link is read-only — paste the deployed Apps Script /exec URL, or copy CSV below."}
+                        </span>
+                      </label>
+                    )}
                     {/* The key prompt is a fallback, not the norm: a sheet the
                         server owns needs no input, and a saved unlock needs no
                         input either. Only show the chooser when there is a key
@@ -4371,25 +4460,37 @@ export default function App() {
                       </>
                     )}
                     {teamSaveError && <p className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "bg-red-50 border-red-200 text-red-700" : "bg-red-500/10 border-red-500/30 text-red-300"}`}>{teamSaveError}</p>}
-                    <div className="flex justify-end gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <button
                         type="button"
-                        onClick={() => { setTeamSaveDialogOpen(false); setTeamSaveToken(""); setTeamSaveError(null); }}
-                        disabled={teamSaveLoading}
-                        className={`rounded-xl px-3.5 py-2 text-sm font-semibold border ${isLight ? "border-slate-300 text-slate-700 hover:bg-slate-100" : "border-slate-700 text-slate-200 hover:bg-slate-800"}`}
+                        onClick={() => void handleCopyTeamSuggestionsCsv()}
+                        className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold border ${isLight ? "border-slate-300 text-slate-700 hover:bg-slate-100" : "border-slate-700 text-slate-200 hover:bg-slate-800"}`}
                       >
-                        {language === "mm" ? "မသိမ်းတော့ပါ" : "Cancel"}
+                        {copiedSheetCsv ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedSheetCsv
+                          ? language === "mm" ? "CSV ကူးပြီး" : "CSV copied"
+                          : language === "mm" ? "CSV ကူးယူရန်" : "Copy CSV"}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void saveApprovedTeamSuggestions()}
-                        disabled={teamSaveLoading || teamSaveFocused}
-                        className="rounded-xl px-3.5 py-2 text-sm font-bold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
-                      >
-                        {teamSaveLoading
-                          ? language === "mm" ? "သိမ်းနေသည်…" : "Saving…"
-                          : language === "mm" ? "အတည်ပြုပြီး သိမ်းမည်" : "Approve & save"}
-                      </button>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => { setTeamSaveDialogOpen(false); setTeamSaveToken(""); setTeamSaveError(null); }}
+                          disabled={teamSaveLoading}
+                          className={`rounded-xl px-3.5 py-2 text-sm font-semibold border ${isLight ? "border-slate-300 text-slate-700 hover:bg-slate-100" : "border-slate-700 text-slate-200 hover:bg-slate-800"}`}
+                        >
+                          {language === "mm" ? "မသိမ်းတော့ပါ" : "Cancel"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void saveApprovedTeamSuggestions()}
+                          disabled={teamSaveLoading || teamSaveFocused}
+                          className="rounded-xl px-3.5 py-2 text-sm font-bold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
+                        >
+                          {teamSaveLoading
+                            ? language === "mm" ? "သိမ်းနေသည်…" : "Saving…"
+                            : language === "mm" ? "အတည်ပြုပြီး သိမ်းမည်" : "Approve & save"}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
