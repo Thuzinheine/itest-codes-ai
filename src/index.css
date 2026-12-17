@@ -1,0 +1,320 @@
+@import "tailwindcss";
+
+/* ------------------------------------------------------------------ *
+ * Typography
+ *
+ * MYANMAR  → fonts/ in this repo, one family with three real weights:
+ *              Z06-Walone Thin.ttf      → 300
+ *              Z06-Walone Regular.ttf   → 400
+ *              Z06-Walone Bold.ttf      → 700
+ *
+ * ENGLISH  → Figtree (Google Fonts) with a generic sans-serif tail.
+ *            It ships a genuine 400 and 700, so no weight is ever
+ *            synthesised.
+ *
+ * HOW THE SPLIT WORKS
+ * Figtree carries only Latin. Placed FIRST in the stack, it draws all
+ * English/digits, and the browser automatically falls through to
+ * Z06-Walone for every Myanmar codepoint (U+1000–U+109F) that Figtree
+ * does not contain. So one font stack gives:
+ *     English → Figtree      Myanmar → Z06-Walone
+ * with the correct Regular/Bold file chosen on each side.
+ * ------------------------------------------------------------------ */
+
+@font-face {
+  font-family: "Z06-Walone";
+  src: url("../fonts/Z06-Walone Thin.ttf") format("truetype");
+  font-weight: 300;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Z06-Walone";
+  src: url("../fonts/Z06-Walone Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Z06-Walone";
+  src: url("../fonts/Z06-Walone Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  /* Latin first (Figtree), Myanmar second (Z06-Walone), then sans-serif. */
+  --font-sans: "Figtree", "Z06-Walone", "Padauk", "Myanmar Text", "Noto Sans Myanmar",
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif, sans-serif;
+
+  /* ------------------------------------------------------------------ *
+   * App shell scale — 8-point grid
+   *
+   * One source of truth for the drawer, the top bar, the page gutters and
+   * the button/nav sizes. Every value below is a multiple of 8 (the 12px
+   * icon gap is the one deliberate exception called for by the nav spec).
+   *
+   *   drawer  288px expanded / 80px collapsed
+   *   top bar 64px · gutters 24px mobile / 40px desktop
+   *   nav item 44px · gap 8px · inset 12px + padding 16px
+   *   button 40px (36 small / 44 touch) · radius 8px
+   *
+   * Tailwind turns each key into a utility: w-sidebar, w-sidebar-collapsed,
+   * h-header, p-shell, h-nav-item, px-nav-x, gap-nav-gap, h-btn, px-btn-x,
+   * rounded-btn.
+   * ------------------------------------------------------------------ */
+  --spacing-sidebar: 18rem; /* 288px — matches the reference admin drawer */
+  --spacing-sidebar-collapsed: 5rem; /* 80px — inside the 64–80 icon rail */
+  --spacing-header: 4rem; /* 64px top bar */
+  --spacing-shell: 1.5rem; /* 24px page gutter (mobile) */
+  --spacing-shell-lg: 2.5rem; /* 40px page gutter (desktop) */
+  --spacing-nav: 0.75rem; /* 12px inset, so the active pill floats 12px in */
+  --spacing-nav-x: 1rem; /* 16px item padding */
+  --spacing-nav-y: 0.5rem; /* 8px */
+  --spacing-nav-gap: 0.5rem; /* 8px between items */
+  --spacing-nav-item: 2.75rem; /* 44px item height (comfortable) */
+  --spacing-btn: 2.5rem; /* 40px standard button */
+  --spacing-btn-sm: 2.25rem; /* 36px compact button */
+  --spacing-btn-lg: 2.75rem; /* 44px touch / hero button */
+  --spacing-btn-x: 1rem; /* 16px button padding */
+  --spacing-btn-x-lg: 1.5rem; /* 24px wide button padding */
+  --radius-nav: 0.5rem; /* 8px */
+  --radius-btn: 0.5rem; /* 8px */
+}
+
+html,
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Digital readouts (clock, odds, keyboard shortcuts).
+ *
+ * These used to be a genuine monospace stack (Cascadia Mono / Consolas)
+ * so the digits lined up in the table columns. That made the price
+ * columns look like a different typeface from the rest of the page.
+ *
+ * Instead we keep the SAME rounded face as the body text (Figtree) and
+ * ask it for tabular figures: every digit gets an identical advance
+ * width, so columns still line up but nothing looks out of place.
+ * Figtree ships proportional digits by default; `tabular-nums` switches
+ * the OpenType `tnum` feature on. Myanmar inside these cells still falls
+ * through to Z06-Walone because Figtree carries no Myanmar glyphs.
+ *
+ * Figtree runs optically large next to Z06-Walone at the same px, and a
+ * price like "1 -70" fills the cell while the team names beside it sit
+ * quietly. 0.94em trims the digits back so the two faces read as one
+ * size. Only the Latin side shrinks; the generic Myanmar fallbacks keep
+ * their natural size, and the bold weight stays solid at this scale.
+ *
+ * The 0.94em lives in @layer components below, NOT here. Tailwind's
+ * text-* utilities live in @layer utilities, which beats components, so an
+ * element that says text-xs / text-sm / text-[11px] now actually gets that
+ * size. Only numeric cells with no size class (the odds table) keep the
+ * optical scale. */
+.font-mono {
+  --font-mono: "Figtree", "Z06-Walone", "Padauk", "Myanmar Text", "Noto Sans Myanmar",
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+@layer components {
+  .font-mono {
+    font-size: 0.94em;
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Weight mapping
+ *
+ * The Myanmar family only ships 300 / 400 / 700. Snap Tailwind's
+ * in-between weights onto those real cuts so the browser never draws a
+ * fake bold from a neighbouring file — that is what smears Myanmar
+ * glyphs. Figtree itself is variable (300–900), so English looks right at
+ * every one of these weights; only the Myanmar side is constrained to
+ * the three files we actually have.
+ *
+ * These rules are deliberately unlayered: Tailwind's utilities live in
+ * a layer, and unlayered CSS always wins over any layer.
+ * ------------------------------------------------------------------ */
+.font-bold,
+.font-extrabold,
+.font-black,
+.font-semibold,
+b,
+strong {
+  font-weight: 700 !important;
+}
+
+.font-medium {
+  font-weight: 400 !important;
+}
+
+.font-light,
+.font-thin {
+  font-weight: 300 !important;
+}
+
+/* Pages and the List ⇄ Grid switch fade in. Opacity only: no slide, no
+ * scale, no stagger. A 6px rise was tried here and read as a twitch on
+ * a layout that is already changing shape, so the movement is gone. */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-fadeIn {
+  animation: fadeIn 0.25s ease-out;
+}
+
+/* The view switch uses the same fade, but quicker: it runs on every
+ * toggle, so it should feel like a redraw, not an entrance. */
+.fade-swap {
+  animation: fadeIn 0.14s ease-out;
+}
+
+/* ------------------------------------------------------------------ *
+ * Transitions
+ *
+ * Tailwind's `transition` utility only covers a short list of
+ * properties (colour, opacity, transform, shadow). Switching the Team
+ * Name page between List and Grid replaces the whole layout, so what
+ * actually moves is grid-template-columns, gap and the width/height of
+ * each tile — none of which were being animated, so the card appeared
+ * to snap.
+ *
+ * These rules cover the layout properties as well, and are deliberately
+ * unlayered so they win over the utility's own list. The curve is an
+ * ease-out with a soft landing; 220ms is short enough to feel instant
+ * and long enough to read as motion rather than a jump.
+ * ------------------------------------------------------------------ */
+.transition {
+  transition-property: color, background-color, border-color, text-decoration-color, fill, stroke,
+    opacity, box-shadow, transform, filter, backdrop-filter, grid-template-columns, grid-template-rows,
+    gap, width, height, max-width, max-height, margin, padding, inset;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-duration: 220ms;
+}
+
+/* ------------------------------------------------------------------ *
+ * The List ⇄ Grid switch fades, and does nothing else.
+ *
+ * Two shapes had already been tried here and both were rejected: a
+ * staggered keyframe wave, and a View Transition that slid each row onto
+ * its tile. Anything that interpolates geometry is working from a 975px
+ * row into a 322px tile, and no curve made that read as one movement.
+ *
+ * So the switch no longer animates the layout at all. It commits
+ * instantly, and only the contents fade in: `fadeIn` in the base sheet
+ * runs on the item list every time the view changes. Nothing moves, so
+ * nothing can scramble, and the 140ms is short enough to feel like a
+ * redraw rather than motion.
+ * ------------------------------------------------------------------ */
+
+/* Respect the OS "reduce motion" setting: drop the fade as well. */
+@media (prefers-reduced-motion: reduce) {
+  .transition {
+    transition-duration: 1ms;
+  }
+  .animate-fadeIn {
+    animation: none !important;
+  }
+}
+
+/* A scroll area whose bar belongs to the page instead of the OS.
+ *
+ * The default Windows bar is a light 17px trough with stepper arrows that
+ * cuts a pale stripe through a dark card. This keeps the scroll but draws a
+ * thin, rounded thumb that floats over a transparent track — the same shape
+ * as the model picker — so the list still reads as one surface. */
+.team-draft-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.45) transparent;
+  overscroll-behavior: contain;
+}
+.team-draft-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+.team-draft-scroll::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 6px 0;
+}
+.team-draft-scroll::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.35);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 9999px;
+}
+.team-draft-scroll:hover::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.6);
+  background-clip: padding-box;
+}
+.team-draft-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.8);
+  background-clip: padding-box;
+}
+.team-draft-scroll::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Season dropdown: the same slim scrollbar, and a short fade so a 13-row list
+ * does not look like a wall of text. */
+.team-season-menu {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.45) transparent;
+  overscroll-behavior: contain;
+  animation: team-season-menu-in 120ms ease-out;
+}
+.team-season-menu::-webkit-scrollbar {
+  width: 8px;
+}
+.team-season-menu::-webkit-scrollbar-track {
+  background: transparent;
+}
+.team-season-menu::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.35);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 9999px;
+}
+.team-season-menu::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.8);
+  background-clip: padding-box;
+}
+.team-season-menu::-webkit-scrollbar-corner {
+  background: transparent;
+}
+@keyframes team-season-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.model-picker-list {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.5) transparent;
+}
+.model-picker-list::-webkit-scrollbar {
+  width: 6px;
+}
+.model-picker-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+.model-picker-list::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.5);
+  border-radius: 9999px;
+}

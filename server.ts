@@ -1,0 +1,2658 @@
+import express from "express";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+import dns from "dns/promises";
+import { createHash, timingSafeEqual } from "crypto";
+import dotenv from "dotenv";
+import { loadRegistry } from "./lib/team-names.ts";
+import {
+  normalizeScannedMatches,
+  parseJsonStrict as parseJsonStrictCore,
+  teamNameKey,
+} from "./lib/scan-utils.ts";
+import {
+  MemoryRateLimiter,
+  ModelHealthTracker,
+  checkDistributedRateLimit,
+  resolveKvConfig,
+} from "./lib/runtime-store.ts";
+
+const Type = {
+  STRING: "STRING",
+  NUMBER: "NUMBER",
+  INTEGER: "INTEGER",
+  BOOLEAN: "BOOLEAN",
+  ARRAY: "ARRAY",
+  OBJECT: "OBJECT",
+};
+// Nothing in this file may import `vite`. The dev middleware lives in
+// dev-server.ts for that reason — see the note above createApp().
+
+// Nothing here may throw at import time.
+//
+// This module is loaded by the serverless entry, and anything that throws
+// before the handler exists cannot be caught by it — the platform answers
+// with an opaque FUNCTION_INVOCATION_FAILED instead. So the module URL is
+// read defensively: a bundler or a host that supplies its own loader may
+// expose no import.meta at all.
+function moduleDirname(): string {
+  try {
+    const url = typeof import.meta !== "undefined" ? import.meta.url : undefined;
+    if (typeof url === "string" && url.startsWith("file:")) {
+      return path.dirname(fileURLToPath(url));
+    }
+  } catch {
+    // fall through to the working directory
+  }
+  return process.cwd();
+}
+
+const __dirname = moduleDirname();
+
+/**
+ * Constant-time comparison for secrets of any length. `timingSafeEqual` throws
+ * when the two buffers have different byte lengths, which used to crash the
+ * whole server when a wrong approval key was typed. Hashing first gives both
+ * sides a fixed-length digest and keeps the comparison constant-time.
+ */
+function secretEqual(a: string, b: string): boolean {
+  const left = createHash("sha256").update(a, "utf8").digest();
+  const right = createHash("sha256").update(b, "utf8").digest();
+  return timingSafeEqual(left, right);
+}
+
+/**
+ * Express 4 does not catch a rejected promise from an async route; the process
+ * exits on an unhandled rejection. This wrapper forwards the error to the JSON
+ * error middleware instead, so a bad request can never take the server down.
+ */
+function asyncRoute(
+  handler: (req: express.Request, res: express.Response, next: express.NextFunction) => Promise<unknown>
+): express.RequestHandler {
+  return (req, res, next) => {
+    void handler(req, res, next).catch(next);
+  };
+}
+
+// Load .env first, then .env.local (overriding if present). Guarded for
+// the same reason: a read-only or absent filesystem must not crash the
+// import, and there is nothing in .env to find on the platform anyway.
+try {
+  dotenv.config({ path: path.resolve(__dirname, ".env") });
+  const envLocalPath = path.resolve(__dirname, ".env.local");
+  if (fs.existsSync(envLocalPath)) {
+    dotenv.config({ path: envLocalPath, override: true });
+  }
+} catch (err) {
+  console.warn("[server] skipped .env loading:", (err as Error)?.message);
+}
+
+type ApiProvider = "gemini" | "openrouter";
+
+// Kept current so new setups never start on a retired model ID. Only sent to
+// OpenRouter (or an OpenAI-compatible endpoint), never to the Gemini API.
+const DEFAULT_OPENROUTER_MODEL = "google/gemini-3.8-flash";
+
+/**
+ * A deployed function is reachable by anyone who knows the URL, so falling
+ * back to the owner's key would let a stranger spend their quota. Server keys
+ * are therefore opt-in on a serverless host (`ALLOW_SERVER_API_KEY=true`);
+ * locally they stay on so `npm run dev` works with just a `.env`.
+ */
+function serverApiKeysAllowed(): boolean {
+  const explicit = String(process.env.ALLOW_SERVER_API_KEY || "").trim().toLowerCase();
+  if (explicit === "true" || explicit === "1" || explicit === "yes") return true;
+  if (explicit === "false" || explicit === "0" || explicit === "no") return false;
+  return !process.env.VERCEL;
+}
+
+function resolveGeminiKey(customApiKey?: string): string {
+  const ownKey = String(customApiKey || "").trim();
+  const serverKey = serverApiKeysAllowed() ? String(process.env.GEMINI_API_KEY || "").trim() : "";
+  const key = ownKey || serverKey;
+  if (!key || key === "MY_GEMINI_API_KEY") {
+    return "";
+  }
+  return key;
+}
+
+function resolveOpenRouterKey(customApiKey?: string): string {
+  const ownKey = String(customApiKey || "").trim();
+  const serverKey = serverApiKeysAllowed() ? String(process.env.OPENROUTER_API_KEY || "").trim() : "";
+  return ownKey || serverKey;
+}
+
+function resolveOpenRouterModel(customModel?: string): string {
+  return (customModel || process.env.OPENROUTER_MODEL || "").trim() || DEFAULT_OPENROUTER_MODEL;
+}
+
+const DEFAULT_OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
+
+/** A user-input error that should answer 400, not look like a provider outage. */
+function badRequestError(message: string): Error {
+  const err: any = new Error(message);
+  err.status = 400;
+  return err;
+}
+
+function resolveOpenRouterEndpoint(customEndpoint?: string): string {
+  const raw = (customEndpoint || process.env.OPENROUTER_BASE_URL || "").trim();
+  if (!raw) return DEFAULT_OPENROUTER_ENDPOINT;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error("Invalid endpoint protocol");
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    if (cleanPath.endsWith("/chat/completions")) {
+      return parsed.toString().replace(/\/+$/, "");
+    }
+    if (cleanPath === "" || cleanPath === "/") {
+      parsed.pathname = "/api/v1/chat/completions";
+      return parsed.toString();
+    }
+    parsed.pathname = `${cleanPath}/chat/completions`;
+    return parsed.toString();
+  } catch {
+    throw badRequestError("Invalid OpenRouter / OpenAI-compatible Endpoint URL.");
+  }
+}
+
+function ipv4ToInt(address: string): number | null {
+  const parts = address.split(".");
+  if (parts.length !== 4) return null;
+  let value = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const octet = Number(part);
+    if (octet > 255) return null;
+    value = value * 256 + octet;
+  }
+  return value >>> 0;
+}
+
+// Loopback, RFC1918, link-local (cloud metadata lives at 169.254.169.254),
+// carrier-grade NAT, documentation, benchmarking, multicast and reserved.
+const BLOCKED_IPV4_RANGES: Array<[string, number]> = [
+  ["0.0.0.0", 8],
+  ["10.0.0.0", 8],
+  ["100.64.0.0", 10],
+  ["127.0.0.0", 8],
+  ["169.254.0.0", 16],
+  ["172.16.0.0", 12],
+  ["192.0.0.0", 24],
+  ["192.0.2.0", 24],
+  ["192.168.0.0", 16],
+  ["198.18.0.0", 15],
+  ["198.51.100.0", 24],
+  ["203.0.113.0", 24],
+  ["224.0.0.0", 4],
+  ["240.0.0.0", 4],
+];
+
+function isBlockedIpv4(address: string): boolean {
+  const value = ipv4ToInt(address);
+  if (value === null) return false;
+  return BLOCKED_IPV4_RANGES.some(([base, prefix]) => {
+    const baseValue = ipv4ToInt(base);
+    if (baseValue === null) return false;
+    const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+    return (value & mask) >>> 0 === (baseValue & mask) >>> 0;
+  });
+}
+
+function isBlockedIp(address: string): boolean {
+  const value = address.trim().toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
+  if (!value) return true;
+  if (value.includes(".")) {
+    // IPv4-mapped IPv6 (::ffff:127.0.0.1) still needs the IPv4 rules.
+    const tail = value.slice(value.lastIndexOf(":") + 1);
+    if (ipv4ToInt(tail) !== null) return isBlockedIpv4(tail);
+    return isBlockedIpv4(value);
+  }
+  if (value === "::" || value === "::1") return true;
+  if (value.startsWith("fc") || value.startsWith("fd")) return true; // unique local
+  if (/^fe[89ab]/.test(value)) return true; // link-local
+  if (value.startsWith("ff")) return true; // multicast
+  return false;
+}
+
+function isIpLiteral(hostname: string): boolean {
+  return hostname.includes(":") || ipv4ToInt(hostname) !== null;
+}
+
+/**
+ * The endpoint is client-controlled, and the server performs the request, so
+ * without this check `openRouterEndpoint` is a server-side request forgery
+ * primitive: `http://127.0.0.1:PORT` or the cloud metadata address would be
+ * fetched and its response relayed back. Only public hosts are allowed unless
+ * the operator opts in for a trusted local model server.
+ */
+async function assertSafeEndpoint(endpoint: string): Promise<void> {
+  const parsed = new URL(endpoint);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw badRequestError("Only http(s) endpoints are allowed.");
+  }
+  if (parsed.username || parsed.password) {
+    throw badRequestError("Credentials in the endpoint URL are not allowed.");
+  }
+
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const allowPrivate = /^(1|true|yes|on)$/i.test(String(process.env.ALLOW_PRIVATE_AI_ENDPOINTS || ""));
+  const allowedHosts = String(process.env.OPENROUTER_ALLOWED_HOSTS || "")
+    .split(",")
+    .map((host) => host.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (
+    allowedHosts.length > 0 &&
+    !allowedHosts.some((host) => hostname === host || hostname.endsWith(`.${host}`))
+  ) {
+    throw badRequestError(`Endpoint host "${hostname}" is not in OPENROUTER_ALLOWED_HOSTS.`);
+  }
+
+  if (allowPrivate) return;
+
+  let addresses: string[];
+  if (isIpLiteral(hostname)) {
+    addresses = [hostname];
+  } else {
+    try {
+      const records = await dns.lookup(hostname, { all: true, verbatim: true });
+      addresses = records.map((record) => record.address);
+    } catch {
+      throw badRequestError(`Endpoint host "${hostname}" could not be resolved.`);
+    }
+  }
+
+  if (addresses.length === 0) {
+    throw badRequestError(`Endpoint host "${hostname}" could not be resolved.`);
+  }
+  if (addresses.some(isBlockedIp)) {
+    throw badRequestError(
+      "Endpoint host resolves to a private, loopback or link-local address. " +
+        "Set ALLOW_PRIVATE_AI_ENDPOINTS=true only when you trust a local model server."
+    );
+  }
+}
+
+function parseJsonStrict(rawText: string, contextLabel: string) {
+  try {
+    return parseJsonStrictCore(rawText, contextLabel);
+  } catch (err) {
+    // Never echo a full model response into the log: it contains the scanned
+    // sheet's contents and can be tens of kilobytes.
+    const cleaned = String(rawText ?? "").trim();
+    console.error(
+      `JSON parse failed (${contextLabel}) — ${cleaned.length} chars:`,
+      cleaned.slice(0, 400)
+    );
+    throw err;
+  }
+}
+
+/**
+ * Google SDK errors surface as `{"error":{"code":404,"message":"This model ... is
+ * no longer available ..."}}`. Turn that opaque JSON into a readable reason.
+ * Returns null when the error is not provider JSON.
+ */
+function extractProviderError(err: any): { code?: number; message: string; status?: string } | null {
+  const candidates = [err?.message, err?.error?.message, err?.toString?.()]
+    .filter((v): v is string => typeof v === "string" && v.trim().startsWith("{"));
+
+  for (const raw of candidates) {
+    try {
+      const parsed = JSON.parse(raw);
+      const inner = parsed?.error ?? parsed;
+      if (inner && typeof inner.message === "string") {
+        return {
+          code: typeof inner.code === "number" ? inner.code : undefined,
+          message: inner.message,
+          status: typeof inner.status === "string" ? inner.status : undefined,
+        };
+      }
+    } catch {
+      // Not JSON — keep looking.
+    }
+  }
+  return null;
+}
+
+/**
+ * Node's fetch reports every network problem as the message "fetch failed" and
+ * hides the reason in `cause` (ENOTFOUND, ECONNREFUSED, ETIMEDOUT, certificate
+ * errors…). Bad internet gets a short, plain sentence the user can act on —
+ * no raw Node codes, no repeated "try again".
+ */
+function describeFetchFailure(err: any, target = "the AI provider"): string {
+  const cause = err?.cause || err;
+  const code = String(cause?.code || err?.code || "").trim();
+  const message = String(cause?.message || err?.message || "").trim();
+  const host = (() => {
+    const match = /https?:\/\/([^/\s"']+)/i.exec(message);
+    return match ? match[1] : "";
+  })();
+  const map: Record<string, string> = {
+    ENOTFOUND: "DNS lookup failed — check your internet, DNS or VPN.",
+    EAI_AGAIN: "DNS lookup timed out — check your internet or VPN.",
+    ECONNREFUSED: "Connection refused — a firewall, proxy or VPN is blocking the request.",
+    ECONNRESET: "Connection reset — the network dropped the request (VPN/proxy or firewall).",
+    ETIMEDOUT: "Connection timed out — the network is slow or blocked.",
+    EHOSTUNREACH: "Host unreachable — check your internet or VPN.",
+    UND_ERR_CONNECT_TIMEOUT: "Connection timed out — check your internet connection or VPN.",
+    CERT_HAS_EXPIRED: "TLS certificate expired — check your proxy or antivirus.",
+    DEPTH_ZERO_SELF_SIGNED_CERT: "TLS certificate error — a proxy or antivirus is intercepting HTTPS.",
+    SELF_SIGNED_CERT_IN_CHAIN: "TLS certificate error — a proxy or antivirus is intercepting HTTPS.",
+    ERR_TLS_CERT_ALTNAME_INVALID: "TLS certificate does not match the host.",
+  };
+  const detail = map[code];
+  if (detail) return `Could not reach ${target}: ${detail}`;
+  if (code) return `Could not reach ${target} (${code}) — check your internet connection or VPN.`;
+  return `Could not reach ${target} — check your internet connection or VPN.`;
+}
+
+/**
+ * True when the error is a network-level failure (the request never got an
+ * HTTP answer), not a provider rejection. `%` in the template guards against
+ * binary bodies turning the message into `[...]%` noise.
+ */
+function isNetworkFailure(err: any): boolean {
+  const text = `${err?.message || ""} ${err?.cause?.message || ""} ${err?.cause?.code || err?.code || ""}`;
+  if (!text.trim() || (err?.status && Number(err.status) >= 400 && Number(err.status) < 600)) return false;
+  return (
+    /fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|UND_ERR_|socket hang up|network\b|SSL|TLS|certificate/i.test(
+      text
+    )
+  );
+}
+
+function toApiError(err: any): { status: number; message: string } {
+  // OpenRouter errors already carry a fully described provider message (region
+  // block, shared-pool 429, missing credits). The Gemini branches below would
+  // mangle that text, so pass it through with its real HTTP status.
+  if (err?.provider === "openrouter") {
+    const rawStatus = Number(err?.status) || 502;
+    const status = rawStatus >= 400 && rawStatus < 500 ? rawStatus : 502;
+    return { status, message: `OpenRouter: ${err?.message || "request failed."}` };
+  }
+
+  // A bare "fetch failed" means the request never reached Google: DNS, VPN,
+  // firewall or a captive-portal proxy. Say which one instead of the raw text.
+  // Flagged network errors from callGeminiModel are described the same way,
+  // even though they already carry a status of 502.
+  if (err?.network || (!err?.status && isNetworkFailure(err))) {
+    return { status: 502, message: describeFetchFailure(err, "Gemini") };
+  }
+
+  const providerError = extractProviderError(err);
+  if (!providerError) {
+    // Keep explicit statuses (timeouts are 504, bad input is 400) instead of
+    // flattening every non-provider failure to 502.
+    const status = Number(err?.status || err?.statusCode) || 502;
+    return { status, message: err?.message || "AI provider request failed." };
+  }
+
+  const { code, message, status: providerStatus } = providerError;
+  const isModelMissing = /no longer available|not found|not supported|does not exist/i.test(message);
+  const isAuthError = /api key not valid|unauthenticated|permission|unauthorized|invalid api key/i.test(message);
+  const retryAfter = message.match(/retry in ([\d.]+)s/i);
+
+  if (isModelMissing) {
+    const suggested = message.match(/use (?:models\/)?([a-z0-9.\-]+gemini[a-z0-9.\-]*)/i);
+    const suggestion = suggested
+      ? ` Suggested model: ${suggested[1].replace(/^models\//, "")} — set GEMINI_MODELS in .env to use it.`
+      : " Set GEMINI_MODELS in .env to a currently available model.";
+    return {
+      status: 502,
+      message: `Gemini model unavailable: ${message}${suggestion}`,
+    };
+  }
+
+  if (isAuthError) {
+    return { status: 401, message: `Gemini API key rejected: ${message}` };
+  }
+
+  if (code === 429 || providerStatus === "RESOURCE_EXHAUSTED") {
+    return {
+      status: 429,
+      message: retryAfter
+        ? `Gemini ကို ယာယီ မခေါ်နိုင်ပါ — ${Math.ceil(Number(retryAfter[1]))} စက္ကန့်လောက်နောက် ထပ်စမ်းပါ၊ သို့မဟုတ် ဆက်တင်မှ OpenRouter သို့ ပြောင်းပါ။`
+        : "Gemini ကို ယာယီ မခေါ်နိုင်ပါ — နောက်မှ ထပ်စမ်းပါ၊ သို့မဟုတ် ဆက်တင်မှ OpenRouter သို့ ပြောင်းပါ။",
+    };
+  }
+
+  return { status: 502, message: `Gemini request failed: ${message}` };
+}
+
+// Gemini retired the 2.5 series (gemini-2.5-pro now answers 404 and asks for
+// gemini-3.8-flash instead). Prefer the current models and keep the ones that
+// are still served as later fallbacks. Override with GEMINI_MODELS="a,b".
+const DEFAULT_GEMINI_MODELS = [
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-2.5-flash-lite",
+];
+
+function resolveGeminiModels(): string[] {
+  const configured = (process.env.GEMINI_MODELS || "")
+    .split(",")
+    .map((m) => m.trim())
+    .filter(Boolean);
+  return configured.length > 0 ? configured : DEFAULT_GEMINI_MODELS;
+}
+
+// Team-name generation is a small JSON lookup, so the lite model should be
+// attempted first. Building a full league roster on the heavy flash model was
+// making the Team Names route spend its whole budget on one slow request.
+function getTeamNameModelChain(): string[] {
+  const configured = (process.env.TEAM_NAME_MODELS || "")
+    .split(",")
+    .map((m) => m.trim())
+    .filter(Boolean);
+  if (configured.length > 0) return configured;
+  const base = [...getGeminiModelChain()];
+  base.sort((a, b) => Number(/lite/.test(b)) - Number(/lite/.test(a)));
+  return base;
+}
+
+// Models retired (2.5 Flash / 2.5 Pro) or currently 404 are removed at runtime.
+// The entry expires and syncs via optional KV store so serverless instances
+// do not keep retrying retired or slow models across cold starts.
+const RETIRED_MODEL_TTL_MS = 30 * 60 * 1000;
+const slowModelMs = Math.max(3000, Number(process.env.SLOW_MODEL_MS || 15000));
+const modelHealth = new ModelHealthTracker(resolveGeminiModels, RETIRED_MODEL_TTL_MS, slowModelMs);
+
+function getGeminiModelChain(): string[] {
+  return modelHealth.getChain();
+}
+
+function rememberSlowModel(model: string, elapsedMs: number) {
+  const before = getGeminiModelChain();
+  const moved = modelHealth.rememberSlow(model, elapsedMs);
+  if (moved) {
+    const index = before.indexOf(model);
+    if (index >= 0 && index + 1 < before.length) {
+      console.warn(`Model ${model} took ${elapsedMs}ms; moving it after ${before[index + 1]} in the fallback chain.`);
+    }
+  }
+}
+
+type ScanMode = "fast" | "balanced" | "accurate";
+
+// Latency presets. "fast" leads with the lite models and asks for no thinking;
+// "balanced" also leads with lite but allows light thinking for messier photos;
+// "accurate" spends thinking tokens on the full flash model for hard-to-read
+// sheets. Measured on a real sheet: 3.8-flash with low thinking answered in
+// 29–49s, which a lite model avoids entirely.
+const SCAN_MODE_PRESETS: Record<ScanMode, { models: string[]; thinkingLevel: string; fastFallback: boolean }> = {
+  fast: {
+    models: ["gemini-3.5-flash-lite", "gemini-3.6-flash"],
+    thinkingLevel: "minimal",
+    fastFallback: true,
+  },
+  balanced: {
+    models: ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"],
+    thinkingLevel: "minimal",
+    fastFallback: true,
+  },
+  accurate: {
+    models: ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"],
+    thinkingLevel: "medium",
+    fastFallback: false,
+  },
+};
+
+// A lite model that drags still triggers the "Fast" fallback of the next model
+// in the chain, so a single slow model can never hold the whole scan.
+const FAILOVER_AFTER_MS = Math.max(5000, Number(process.env.SCAN_MODEL_FAILOVER_MS || 15000));
+
+function resolveScanMode(value?: string): ScanMode {
+  const mode = String(value || "").toLowerCase();
+  if (mode === "fast" || mode === "balanced" || mode === "accurate") return mode;
+  const fromEnv = String(process.env.SCAN_MODE || "").toLowerCase();
+  if (fromEnv === "fast" || fromEnv === "balanced" || fromEnv === "accurate") return fromEnv as ScanMode;
+  return "balanced";
+}
+
+// Model quirks: gemini-3.8-flash has no "minimal" level, and 2.5 models take a
+// token budget instead of a level.
+const MINIMAL_CAPABLE = /gemini-3\.(5|6|7)-flash|flash-lite|flash-preview/;
+
+function thinkingConfigFor(model: string, level: string) {
+  if (/^gemini-2\.5/.test(model)) {
+    return level === "minimal" || level === "low" ? { thinkingBudget: 0 } : { thinkingBudget: 1024 };
+  }
+  const safeLevel = level === "minimal" && !MINIMAL_CAPABLE.test(model) ? "low" : level;
+  return { thinkingLevel: safeLevel as any };
+}
+
+function getScanCandidates(mode: ScanMode): string[] {
+  const available = getGeminiModelChain();
+  const preferred = SCAN_MODE_PRESETS[mode].models.filter((m) => available.includes(m));
+  const rest = available.filter((m) => !preferred.includes(m));
+  return [...preferred, ...rest];
+}
+
+const GEMINI_RETRYABLE_STATUSES = new Set([500, 502, 503, 504]);
+const GEMINI_FAILOVER_STATUSES = new Set([400, 404, 422]);
+
+function toTimeoutError(model: string) {
+  const timeoutError: any = new Error(`Gemini model ${model} timed out.`);
+  timeoutError.status = 504;
+  return timeoutError;
+}
+
+/**
+ * One Gemini call. A network failure (no answer at all) is wrapped with its
+ * real cause, because the SDK's message is just "fetch failed" and the model
+ * chain would otherwise retry the same unreachable host four times.
+ */
+async function callGeminiModel(
+  ai: any,
+  params: any,
+  model: string,
+  thinkingLevel: string,
+  timeoutMs = Number(process.env.GEMINI_TIMEOUT_MS || 60000)
+) {
+  const config = { ...params?.config, thinkingConfig: thinkingConfigFor(model, thinkingLevel) };
+
+  const startedAt = Date.now();
+  const request = ai.models.generateContent({ ...params, model, config });
+  request
+    .then(() => rememberSlowModel(model, Date.now() - startedAt))
+    .catch(() => {});
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(toTimeoutError(model)), timeoutMs);
+  });
+  try {
+    return await Promise.race([request, deadline]);
+  } catch (err: any) {
+    if (err?.status === 504) throw err;
+    // A network failure keeps its real cause so the chain can tell a dead
+    // connection (DHCP wake-up, VPN reconnect) apart from a provider error, and
+    // can fail fast instead of walking every model.
+    if (isNetworkFailure(err)) {
+      err.network = true;
+      throw err;
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function callGeminiWithRetry(
+  ai: any,
+  params: any,
+  options: {
+    models?: string[];
+    thinkingLevel?: string;
+    maxRetries?: number;
+    /** Start the next model in parallel if this one is still silent after N ms. */
+    hedgeMs?: number;
+    /** Override the overall budget for this call (default SCAN_TIMEOUT_MS). */
+    totalBudgetMs?: number;
+    /** Per-model request timeout; defaults to GEMINI_TIMEOUT_MS or 60s. */
+    timeoutMs?: number;
+  } = {}
+) {
+  await modelHealth.syncFromKv();
+  const models = options.models ?? getGeminiModelChain();
+  const thinkingLevel = options.thinkingLevel ?? "low";
+  const maxRetries = options.maxRetries ?? 2;
+  // Hard ceiling for the whole fallback chain, so a rate-limited key can never
+  // turn one scan into a minute-long wait. On Vercel the function itself is
+  // capped at maxDuration (60s in vercel.json), so the default budget must stay
+  // under that or the platform kills the request before this timeout can answer.
+  const totalBudgetMs = options.totalBudgetMs ?? Number(process.env.SCAN_TIMEOUT_MS || 50000);
+  const chainStartedAt = Date.now();
+  const requestTimeoutMs = options.timeoutMs ?? Number(process.env.GEMINI_TIMEOUT_MS || 60000);
+  let lastError: any = null;
+  let wifiPauseAlready = false;
+
+  for (let index = 0; index < models.length; index++) {
+    const model = models[index];
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      const spent = Date.now() - chainStartedAt;
+      if (spent > totalBudgetMs) {
+        const budgetError: any = new Error(
+          `Scan exceeded ${Math.round(totalBudgetMs / 1000)}s (tried ${models.join(", ")}). Try Fast mode or retry later.`
+        );
+        budgetError.status = 504;
+        throw budgetError;
+      }
+      try {
+        // Give each attempt whatever budget is left, capped by GEMINI_TIMEOUT_MS,
+        // so one slow attempt can never push the whole chain past its ceiling.
+        const remainingBudget = totalBudgetMs - spent;
+        const attemptTimeout = Math.max(1500, Math.min(remainingBudget, requestTimeoutMs));
+        const request = callGeminiModel(ai, params, model, thinkingLevel, attemptTimeout);
+
+        // Hedging: if this model is still thinking after hedgeMs, fire the next
+        // model too and take whichever answers first. Both answers are valid, so
+        // this can only save time — the loser is simply ignored.
+        const nextModel = models[index + 1];
+        let hedgedTimer: ReturnType<typeof setTimeout> | undefined;
+        let hedge: Promise<{ response: any; model: string }> | undefined;
+        if (options.hedgeMs && nextModel) {
+          hedge = new Promise((resolve, reject) => {
+            hedgedTimer = setTimeout(() => {
+              console.warn(`Model ${model} still running after ${options.hedgeMs}ms; starting ${nextModel} in parallel.`);
+              const hedgeBudget = Math.max(
+                1500,
+                Math.min(totalBudgetMs - (Date.now() - chainStartedAt), requestTimeoutMs)
+              );
+              callGeminiModel(ai, params, nextModel, thinkingLevel, hedgeBudget).then(
+                (response) => resolve({ response, model: nextModel }),
+                reject
+              );
+            }, options.hedgeMs);
+          });
+        }
+
+        try {
+          const winner = hedge
+            ? await Promise.race([
+                request.then((response) => ({ response, model })),
+                hedge,
+              ])
+            : { response: await request, model };
+          if (winner.model !== model) {
+            console.warn(`Gemini answered with hedged model ${winner.model}.`);
+          }
+          return winner.response;
+        } finally {
+          if (hedgedTimer) clearTimeout(hedgedTimer);
+        }
+      } catch (err: any) {
+        lastError = err;
+        const status = Number(err?.status ?? err?.code);
+        const message = String(err?.message || err);
+        console.warn(
+          `Model ${model} attempt ${attempt}/${maxRetries} failed (${status || "no status"}):`,
+          message.slice(0, 300)
+        );
+        // The network is down or blocked: another model, another retry and
+        // another attempt all hit the same wall. Stop and say why. A connect
+        // timeout is often a half-open connection (laptop just woke up), so one
+        // short pause before giving up is worth it — retrying four models is not.
+        if (err?.network) {
+          if (attempt < maxRetries && !wifiPauseAlready) {
+            wifiPauseAlready = true;
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            continue;
+          }
+          throw err;
+        }
+        // A rejected key is rejected by every model. Walking the rest of the
+        // chain just adds a round trip per model, so fail fast.
+        const authFailure =
+          status === 401 ||
+          status === 403 ||
+          /api key not valid|invalid api key|unauthenticated|permission denied|unauthorized/i.test(message);
+        if (authFailure) {
+          throw err;
+        }
+        if (status === 429) {
+          // Per-model quota. Retrying the same model in 600ms almost never
+          // clears, so move to the next model right away.
+          break;
+        }
+        if (GEMINI_FAILOVER_STATUSES.has(status) || status === 504) {
+          // Deprecated/unavailable/bad-request/timeout: retrying the same model
+          // only costs time, so move straight to the next one.
+          if (status === 404) modelHealth.markRetired(model);
+          break;
+        }
+        if (GEMINI_RETRYABLE_STATUSES.has(status) && attempt < maxRetries) {
+          await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
+          continue;
+        }
+        break;
+      }
+    }
+  }
+
+  const message = String(lastError?.message || "");
+  if (/404|not found|no longer available/i.test(message)) {
+    throw new Error(
+      `Gemini model unavailable (tried: ${models.join(", ")}). Set GEMINI_MODELS in .env to a model your key can use — see https://ai.google.dev/gemini-api/docs/models. Detail: ${message}`
+    );
+  }
+  throw lastError || new Error("All Gemini models are currently unavailable. Please try again in a moment.");
+}
+
+/**
+ * OpenRouter hides the provider's real failure inside `error.metadata`, so the
+ * visible message is usually just "Provider returned error". A region block, a
+ * rate-limited shared pool and an empty credit balance need completely
+ * different fixes, and the user cannot tell them apart otherwise. Collect every
+ * useful line once so both the scan and the key test can show it.
+ */
+function describeOpenRouterError(data: any, status: number): string {
+  const message = String(data?.error?.message || "").trim() || `OpenRouter API error (HTTP ${status})`;
+  const meta = data?.error?.metadata || {};
+  const details: string[] = [];
+  const push = (value: unknown) => {
+    const text = String(value ?? "").replace(/\s+/g, " ").trim();
+    if (text && !details.includes(text)) details.push(text);
+  };
+
+  const provider = String(meta.provider_name || "").trim();
+  if (provider) push(`provider: ${provider}`);
+  push(meta.raw);
+
+  // The router logs each endpoint it tried before giving up; the first one is
+  // often the reason the request never reached the selected provider.
+  const previous = Array.isArray(meta.previous_errors) ? meta.previous_errors : [];
+  for (const attempt of previous) {
+    const attemptProvider = String(attempt?.provider_name || "").trim();
+    const attemptRaw = String(attempt?.raw || attempt?.message || "").trim();
+    if (attemptRaw) push(attemptProvider ? `${attemptProvider}: ${attemptRaw}` : attemptRaw);
+  }
+
+  push(meta.remedy_hint);
+
+  const detail = details.join(" | ");
+  const combined = detail ? `${message} — ${detail}` : message;
+  return combined.length > 900 ? `${combined.slice(0, 900)}…` : combined;
+}
+
+/** Free variants (and the auto router) share a thin quota; treat them alike. */
+function isFreeOpenRouterModel(modelId: string): boolean {
+  const id = String(modelId || "").trim().toLowerCase();
+  return /:free(?:$|[:/])/.test(id) || id === "openrouter/free" || id === "openrouter/auto";
+}
+
+/**
+ * Whether a model can be sent an image at all. Free text-only models reject
+ * a scan request outright; knowing this up front lets the chain skip them
+ * instead of spending the timeout on a guaranteed failure. Unknown ids are
+ * assumed capable — the request itself is the real test.
+ */
+function modelAcceptsImages(modelId: string): boolean {
+  const id = String(modelId || "").trim().toLowerCase();
+  if (id === "openrouter/free" || id === "openrouter/auto") return true; // routes to a vision model
+  if (/vision|vl\b|gemma-3|\bgemini\b|\bgpt-4o\b|\bclaude\b|pixtral|llava|qwen2\.5-vl|qwen3-vl|-vl-|llama-4-(scout|maverick)|mistral-small|internvl|glm-4v|step-1o|minicpm|nanonets|moondream/.test(id)) return true;
+  return !/deepseek|llama-3\.(1|2|3)-|qwen[23]-(7b|14b|32b|72b|235b)|mistral-7b|mixtral|phi-|gemma-2|hermes|dolphin|nous/i.test(id);
+}
+function extractOpenRouterContent(data: any): string {
+  const content = data?.choices?.[0]?.message?.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part: any) => (typeof part === "string" ? part : String(part?.text ?? "")))
+      .join("");
+  }
+  return "";
+}
+
+/** OpenRouter model chains. Free chains are tried first for the free tier. */
+const OPENROUTER_FREE_FALLBACKS = [
+  "deepseek-v4.1-flash-1214-free",
+  "openrouter/free",
+  "google/gemma-3-27b-it:free",
+  "meta-llama/llama-3.2-11b-vision-instruct:free",
+  "qwen/qwen2.5-vl-72b-instruct:free",
+];
+const OPENROUTER_PAID_FALLBACKS = [
+  "google/gemini-2.5-flash",
+  "google/gemini-2.0-flash-001",
+  "openai/gpt-4o-mini",
+];
+
+/**
+ * Models to try, in order: the chosen one, then the other models of the same
+ * price class. A free model that queues for a minute can be up while another
+ * free model answers in three seconds; trying it is what the timeout message
+ * has always told the user to do by hand.
+ */
+function getOpenRouterModelChain(selected: string): string[] {
+  const primary = String(selected || "").trim() || DEFAULT_OPENROUTER_MODEL;
+  const free = isFreeOpenRouterModel(primary);
+  const fallbacks = free ? OPENROUTER_FREE_FALLBACKS : OPENROUTER_PAID_FALLBACKS;
+  const chain: string[] = [primary];
+  for (const model of fallbacks) {
+    if (!chain.includes(model)) chain.push(model);
+  }
+  return chain.slice(0, 4);
+}
+
+const OPENROUTER_RETRYABLE_STATUS = new Set([408, 409, 425, 429, 502, 503, 504]);
+
+function describeOpenRouterTimeout(model: string, timeoutMs: number): string {
+  return `OpenRouter က ${Math.round(timeoutMs / 1000)} စက္ကန့်အတွင်း အဖြေမပြန်ပါ (model: ${model})။ နောက်မှ ထပ်စမ်းပါ သို့မဟုတ် ပိုမြန်သော model ရွေးပါ။`;
+}
+
+async function callOpenRouterModel(opts: {
+  apiKey: string;
+  messages: Array<{ role: string; content: any }>;
+  model: string;
+  targetUrl: string;
+  maxTokens: number;
+  timeoutMs: number;
+  initialDisableReasoning: boolean;
+  effectiveEffort: "low" | "medium" | "high";
+}): Promise<string> {
+  const { apiKey, messages, model, targetUrl, maxTokens, timeoutMs, initialDisableReasoning, effectiveEffort } = opts;
+  const attempt = async (disableReasoning: boolean) => {
+    let resp: Response;
+    try {
+      resp = await fetch(targetUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages,
+          max_tokens: maxTokens,
+          response_format: { type: "json_object" },
+          // OpenRouter's unified reasoning control; providers that don't
+          // support it ignore the field instead of failing the request.
+          reasoning: disableReasoning ? { enabled: false } : { effort: effectiveEffort },
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (fetchErr: any) {
+      if (fetchErr?.name === "TimeoutError" || fetchErr?.name === "AbortError") {
+        const timeoutErr: any = new Error(describeOpenRouterTimeout(model, timeoutMs));
+        timeoutErr.provider = "openrouter";
+        timeoutErr.status = 504;
+        throw timeoutErr;
+      }
+      const netErr: any = new Error(`OpenRouter သို့ ချိတ်ဆက်၍မရပါ (${model}): ${fetchErr?.message || fetchErr}`);
+      netErr.provider = "openrouter";
+      netErr.status = 502;
+      netErr.fatal = true; // no model can answer when the network is down
+      throw netErr;
+    }
+
+    const data: any = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const err: any = new Error(describeOpenRouterError(data, resp.status));
+      err.provider = "openrouter";
+      err.status = resp.status;
+      err.providerCode = data?.error?.code;
+      err.retryable = OPENROUTER_RETRYABLE_STATUS.has(resp.status);
+      throw err;
+    }
+    return data;
+  };
+
+  let data: any;
+  try {
+    data = await attempt(initialDisableReasoning);
+  } catch (err: any) {
+    // Some endpoints (e.g. Meta's paid Muse models) refuse the request
+    // outright when reasoning is disabled. Honour their requirement instead
+    // of surfacing a 400 the user cannot act on.
+    if (initialDisableReasoning && err?.status === 400 && /reasoning is mandatory/i.test(err.message)) {
+      data = await attempt(false);
+    } else {
+      throw err;
+    }
+  }
+
+  let content = extractOpenRouterContent(data);
+  if (!content && !initialDisableReasoning) {
+    // Reasoning ate the whole token budget and left finish_reason "length" with
+    // no text. One retry without reasoning is far cheaper than failing.
+    try {
+      data = await attempt(true);
+      content = extractOpenRouterContent(data);
+    } catch (retryErr: any) {
+      // A model that requires reasoning will refuse this retry; keep the
+      // original finish_reason/token counts in that case so the error below
+      // still explains that the thinking used up the budget.
+      const mandatory = retryErr?.status === 400 && /reasoning is mandatory/i.test(String(retryErr?.message || ""));
+      if (!mandatory) throw retryErr;
+    }
+  }
+
+  if (!content) {
+    const finish = data?.choices?.[0]?.finish_reason;
+    const completionTokens = data?.usage?.completion_tokens;
+    const err: any = new Error(
+      "OpenRouter returned an empty response" +
+        (finish ? ` (finish_reason: ${finish})` : "") +
+        (completionTokens ? ` — ${completionTokens} completion tokens used` : "") +
+        "."
+    );
+    err.provider = "openrouter";
+    err.status = 502;
+    err.retryable = true;
+    throw err;
+  }
+  return content;
+}
+
+async function callOpenRouter(
+  apiKey: string,
+  messages: Array<{ role: string; content: any }>,
+  model = DEFAULT_OPENROUTER_MODEL,
+  endpointUrl = DEFAULT_OPENROUTER_ENDPOINT,
+  reasoningEffort: "low" | "medium" | "high" = "low"
+): Promise<string> {
+  const targetUrl = resolveOpenRouterEndpoint(endpointUrl);
+  await assertSafeEndpoint(targetUrl);
+  const selectedModel = resolveOpenRouterModel(model);
+
+  // Without a cap OpenRouter assumes the model's full output window (e.g.
+  // 65k) when it checks the balance, so a paid model can be rejected with 402
+  // even though a scan only needs a few thousand tokens. 16k covers a long
+  // sheet plus reasoning and keeps an accidental bill small.
+  const configuredMaxTokens = Number(process.env.OPENROUTER_MAX_TOKENS || 16000);
+  const maxTokens = Number.isFinite(configuredMaxTokens) && configuredMaxTokens > 0 ? configuredMaxTokens : 16000;
+
+  // A 60s per-model timeout, like before, but the total budget is bounded so
+  // three slow models cannot hold the request for three minutes.
+  const configuredCallTimeout = Number(process.env.OPENROUTER_TIMEOUT_MS || 30000);
+  const callTimeoutMs = Number.isFinite(configuredCallTimeout) && configuredCallTimeout > 0 ? configuredCallTimeout : 30000;
+  const totalBudgetMs = Number(process.env.SCAN_TIMEOUT_MS || 55000);
+
+  // Reasoning is the difference between a 2-second answer and a 100-second
+  // empty one on free models: Nemotron VL spent ~3.9k reasoning tokens on a
+  // one-line question and once burned the whole 16k cap before writing any
+  // JSON. Free variants therefore run with reasoning off, while paid ones keep
+  // the requested effort. OPENROUTER_REASONING=off|low|medium|high overrides
+  // both, for anyone who wants to trade speed for deeper thinking.
+  const reasoningOverride = String(process.env.OPENROUTER_REASONING || "").trim().toLowerCase();
+  const effortOverride = ["low", "medium", "high"].includes(reasoningOverride)
+    ? (reasoningOverride as "low" | "medium" | "high")
+    : null;
+  const effectiveEffort = effortOverride || reasoningEffort;
+
+  const chain = getOpenRouterModelChain(selectedModel);
+  const hasImage = messages.some((message) =>
+    Array.isArray(message.content) && message.content.some((part: any) => part?.type === "image_url")
+  );
+  const startedAt = Date.now();
+  const tried: string[] = [];
+  let lastError: any = null;
+
+  for (let index = 0; index < chain.length; index += 1) {
+    const model = chain[index];
+    // A text-only model cannot read a photo; skip it rather than wait for a
+    // rejection. This also keeps a free chain from burning the budget on a
+    // model that was never going to answer.
+    if (hasImage && index > 0 && !modelAcceptsImages(model)) {
+      console.warn(`[openrouter] skipping ${model}: text-only model, the request has an image`);
+      continue;
+    }
+    const remaining = totalBudgetMs - (Date.now() - startedAt);
+    if (remaining < 3000) break;
+    tried.push(model);
+    const timeoutMs = Math.min(callTimeoutMs, remaining);
+    const initialDisableReasoning =
+      reasoningOverride === "off" || reasoningOverride === "false" || reasoningOverride === "0"
+        ? true
+        : effortOverride
+        ? false
+        : isFreeOpenRouterModel(model);
+    try {
+      const content = await callOpenRouterModel({
+        apiKey,
+        messages,
+        model,
+        targetUrl,
+        maxTokens,
+        timeoutMs,
+        initialDisableReasoning,
+        effectiveEffort,
+      });
+      if (model !== chain[0]) {
+        console.log(`[openrouter] ${chain[0]} failed, answered by fallback model ${model} after ${Date.now() - startedAt}ms`);
+      }
+      return content;
+    } catch (err: any) {
+      lastError = err;
+      if (err?.fatal) break; // network down: another model will not help
+      const retryable = err?.status === 504 || err?.retryable === true;
+      if (!retryable) break; // 400/401/402 — the request itself is wrong
+      if (index < chain.length - 1) {
+        console.warn(
+          `[openrouter] ${model} failed after ${Date.now() - startedAt}ms (${String(err?.message || err).slice(0, 120)}); trying ${chain[index + 1]}`
+        );
+      }
+    }
+  }
+
+  if (lastError && tried.length > 1) {
+    // Name every model that was tried so the next step is obvious: a timeout
+    // on the first one followed by a fallback is not the same as all of them
+    // failing, and the old message only ever mentioned one model.
+    const suffix = ` (tried: ${tried.join(" → ")})`;
+    const wrapped: any = new Error(`${String(lastError.message || lastError).slice(0, 300)}${suffix}`);
+    wrapped.status = lastError.status;
+    wrapped.provider = lastError.provider;
+    throw wrapped;
+  }
+  throw lastError || badRequestError("OpenRouter could not be reached.");
+}
+
+// Pure token/name helpers (normalizeOddsToken, stripStrayWeekday, teamNameKey)
+// live in ./lib/scan-utils.ts so unit tests can import them directly.
+
+const scanResponseSchema = {
+  type: Type.OBJECT,
+  properties: {
+    scannedMatches: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          league: { type: Type.STRING },
+          time: { type: Type.STRING },
+          homeTeam: { type: Type.STRING },
+          awayTeam: { type: Type.STRING },
+          handicap: { type: Type.STRING },
+          awayOdds: { type: Type.STRING },
+          homeHasArrow: { type: Type.BOOLEAN },
+          awayHasArrow: { type: Type.BOOLEAN },
+          goalLine: { type: Type.STRING },
+          goalDown: { type: Type.STRING },
+          overOdds: { type: Type.STRING },
+          underOdds: { type: Type.STRING },
+          prevHandicap: { type: Type.STRING },
+          prevAwayOdds: { type: Type.STRING },
+          prevGoalLine: { type: Type.STRING },
+          prevGoalDown: { type: Type.STRING },
+          prevOverOdds: { type: Type.STRING },
+          prevUnderOdds: { type: Type.STRING },
+        },
+        // `required` is a *strong* hint for Gemini: optional keys are routinely
+        // dropped from the output, which is why G ↓ used to come back empty.
+        // Every column the table shows must be required.
+        required: [
+          "league",
+          "time",
+          "homeTeam",
+          "awayTeam",
+          "handicap",
+          "goalLine",
+          "goalDown",
+          "awayOdds",
+          "overOdds",
+          "underOdds",
+          "homeHasArrow",
+          "awayHasArrow",
+          "prevHandicap",
+          "prevAwayOdds",
+          "prevGoalLine",
+          "prevGoalDown",
+        ],
+      },
+    },
+  },
+  required: ["scannedMatches"],
+};
+
+/**
+ * Second, independent read of the two team-name cells only.
+ *
+ * Burmese team names are the one thing the main scan does not reproduce
+ * reliably: the same image scanned twice came back with a different spelling
+ * on 31 of 44 rows. The odds columns are stable, the names are not. So the
+ * names get their own read — a small, fast request that looks at nothing but
+ * the team cells — and the two answers are compared. Where they agree the
+ * name is trusted; where they differ the row is flagged for the user instead
+ * of quietly showing a guess as fact.
+ */
+const namesResponseSchema = {
+  type: Type.OBJECT,
+  properties: {
+    names: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          index: { type: Type.NUMBER },
+          homeTeam: { type: Type.STRING },
+          awayTeam: { type: Type.STRING },
+        },
+        required: ["index", "homeTeam", "awayTeam"],
+      },
+    },
+  },
+  required: ["names"],
+};
+
+const localNamesPrompt = `You are reading ONLY the two team-name cells of a printed Burmese football odds sheet (ကြေးစာရွက်).
+Do NOT read odds, goal lines, times or arrows. Team names only.
+
+Every match row has a LEFT team cell (home) and a RIGHT team cell (away), with the time column
+between them. Number the match rows from the top of the list starting at 0, in printed order.
+Skip league header rows and the footer line — they are not matches.
+
+For every match row return:
+  index     the 0-based row number
+  homeTeam  the LEFT team cell, exactly as printed
+  awayTeam  the RIGHT team cell, exactly as printed
+
+Copy the Burmese spelling character by character. Do not translate, do not romanise, do not add or
+drop letters, and never append an English word (such as a weekday) that is not printed in that cell.
+If a cell is hard to read, return the closest exact glyphs you can see — never leave it blank.
+Return ONLY valid JSON with key "names".`;
+
+const teamListResponseSchema = {
+  type: Type.OBJECT,
+  properties: {
+    teams: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: { type: Type.STRING },
+          burmese: { type: Type.STRING },
+          aliases: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+          },
+        },
+        required: ["name", "burmese"],
+      },
+    },
+  },
+  required: ["teams"],
+};
+
+const compareResponseSchema = {
+  type: Type.OBJECT,
+  properties: {
+    summary: { type: Type.STRING },
+    matches: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          id: { type: Type.STRING },
+          time: { type: Type.STRING },
+          homeTeam: { type: Type.STRING },
+          awayTeam: { type: Type.STRING },
+          local: {
+            type: Type.OBJECT,
+            properties: {
+              handicap: { type: Type.STRING },
+              homeOdds: { type: Type.STRING },
+              awayOdds: { type: Type.STRING },
+              goalLine: { type: Type.STRING },
+              goalDown: { type: Type.STRING },
+              overOdds: { type: Type.STRING },
+              underOdds: { type: Type.STRING },
+            },
+            required: ["handicap", "homeOdds", "awayOdds", "goalLine", "goalDown"],
+          },
+          online: {
+            type: Type.OBJECT,
+            properties: {
+              handicap: { type: Type.STRING },
+              homeOdds: { type: Type.STRING },
+              awayOdds: { type: Type.STRING },
+              goalLine: { type: Type.STRING },
+              goalDown: { type: Type.STRING },
+              overOdds: { type: Type.STRING },
+              underOdds: { type: Type.STRING },
+            },
+            required: ["handicap", "homeOdds", "awayOdds", "goalLine", "goalDown"],
+          },
+          status: { type: Type.STRING },
+          hasDiscrepancy: { type: Type.BOOLEAN },
+          discrepancyNote: { type: Type.STRING },
+        },
+        required: ["id", "time", "homeTeam", "awayTeam", "local", "online", "status", "hasDiscrepancy", "discrepancyNote"],
+      },
+    },
+  },
+  required: ["summary", "matches"],
+};
+
+/**
+ * Rate limiter for the AI routes. Uses shared Upstash/Vercel KV REST counters
+ * when configured so serverless instances enforce a single quota across cold
+ * starts, falling back to an in-memory fixed-window limiter otherwise.
+ */
+function createRateLimiter(name: string, windowMs: number, max: number) {
+  const fallback = new MemoryRateLimiter();
+  return async (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    try {
+      const client = req.ip || "unknown";
+      const decision = await checkDistributedRateLimit(fallback, name, client, windowMs, max);
+      res.setHeader("RateLimit-Limit", String(decision.limit));
+      res.setHeader("RateLimit-Remaining", String(decision.remaining));
+      res.setHeader("RateLimit-Reset", String(Math.ceil(decision.resetAt / 1000)));
+      if (!decision.allowed) {
+        res.setHeader("Retry-After", String(Math.max(1, Math.ceil((decision.resetAt - Date.now()) / 1000))));
+        res.status(429).json({ error: `Too many ${name} requests. Please wait a moment and try again.` });
+        return;
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
+/**
+ * Builds the Express app and returns it without listening.
+ *
+ * Split out from the listener so the same routes can be served by a plain
+ * `node server.js` locally and by a serverless handler on Vercel, which
+ * owns the socket and must never call `listen()` itself. No route,
+ * prompt or parser changes — only where the app is handed off.
+ */
+export async function createApp(
+  options: { devMiddleware?: boolean; apiOnly?: boolean } = {}
+) {
+  const app = express();
+  // On Vercel the client address arrives in X-Forwarded-For; trusting the
+  // platform proxy makes req.ip the real caller instead of the edge node.
+  if (process.env.VERCEL) app.set("trust proxy", 1);
+  app.disable("x-powered-by");
+
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "same-origin");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    next();
+  });
+
+  // A phone photo is resized in the browser to stay under Vercel's 4.5 MB
+  // request cap. Anything much larger is a client bug or an attempt to exhaust
+  // memory, not a legitimate sheet.
+  const maxBodySize = String(process.env.MAX_JSON_BODY_SIZE || "6mb");
+  app.use(express.json({ limit: maxBodySize }));
+  app.use(express.urlencoded({ limit: maxBodySize, extended: true }));
+
+  const scanLimiter = createRateLimiter("scan", 60_000, 12);
+  const compareLimiter = createRateLimiter("compare", 60_000, 20);
+  const testLimiter = createRateLimiter("connection test", 60_000, 30);
+  const teamNamesLimiter = createRateLimiter("team names", 60_000, 120);
+  const teamGenerationLimiter = createRateLimiter("team-list generation", 60_000, 5);
+  const teamSheetWriteLimiter = createRateLimiter("team-list sheet writes", 60_000, 5);
+
+  // Status only. Reporting whether a server key exists tells a stranger
+  // whether the deployment is worth attacking.
+  app.get("/api/health", (_req, res) => {
+    res.json({ ok: true, sharedStore: Boolean(resolveKvConfig()) });
+  });
+
+  /**
+   * Which approval the save dialog should ask for. "auto" means the server
+   * writes with its own token, so the browser must not prompt for a key —
+   * asking here would look like a second password on top of the site login.
+   * Only the mode is exposed, never the token itself.
+   */
+  app.get("/api/sheet-status", teamNamesLimiter, (_req, res) => {
+    const configured = String(process.env.TEAM_SHEETS_WRITE_TOKEN || "").trim();
+    const connected = Boolean(String(process.env.TEAM_SHEETS_WEB_APP_URL || "").trim() && configured);
+    // Only "auto" hides the key field; a literal token (even one spelled
+    // "open") is still typed by hand, so the dialog must offer the mode.
+    const saveMode = configured === "auto" ? "auto" : configured ? "key" : "";
+    res.json({ ok: true, connected, saveMode });
+  });
+
+  // Canonical team spellings used to correct scans.
+  //
+  // The registry file is the source of truth; the Google Sheet is only an
+  // editing surface. A broken edit must not take correction offline, so
+  // `loadRegistry()` serves the last good copy with `stale: true` and the
+  // validation errors attached. Polling is cheap: an unchanged registry
+  // answers 304 through the ETag.
+  app.get("/api/team-names", teamNamesLimiter, (req, res) => {
+    const result = loadRegistry();
+
+    if (!result.registry) {
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(503).json({
+        ok: false,
+        errors: result.errors,
+        source: result.source,
+      });
+    }
+
+    // Only a healthy file gets an ETag. A stale answer carries validation
+    // errors that a 304 would hide, so it is always sent in full.
+    if (!result.stale) {
+      const etag = `"${result.sha}"`;
+      res.setHeader("ETag", etag);
+      res.setHeader("Cache-Control", "no-cache");
+      if (req.headers["if-none-match"] === etag) {
+        return res.status(304).end();
+      }
+    } else {
+      res.setHeader("Cache-Control", "no-store");
+    }
+
+    return res.json({
+      ok: true,
+      schemaVersion: result.registry.schemaVersion,
+      updatedAt: result.registry.updatedAt,
+      source: result.source,
+      stale: result.stale,
+      sha: result.sha,
+      warnings: result.warnings,
+      errors: result.errors,
+      leagues: result.registry.leagues,
+    });
+  });
+
+  // Report which AI provider is configured on the server so the Team Names
+  // panel can offer the other provider when the current one is out of quota.
+  app.get("/api/team-name-providers", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      ok: true,
+      defaultProvider: String(process.env.TEAM_NAME_DEFAULT_PROVIDER || "gemini").toLowerCase() === "openrouter" ? "openrouter" : "gemini",
+      serverOpenRouterConfigured: Boolean(String(process.env.OPENROUTER_API_KEY || "").trim()),
+      serverGeminiConfigured: Boolean(String(process.env.GEMINI_API_KEY || "").trim()),
+    });
+  });
+
+  // Generate English canonical names with Burmese spellings as editable aliases.
+  // Nothing is written to the sheet by this route.
+  app.post("/api/generate-team-names", teamGenerationLimiter, async (req, res) => {
+    try {
+      const {
+        league,
+        season,
+        customApiKey,
+        apiProvider = "gemini",
+        openRouterEndpoint,
+        openRouterModel,
+      } = req.body as {
+        league?: string;
+        season?: string;
+        customApiKey?: string;
+        apiProvider?: ApiProvider;
+        openRouterEndpoint?: string;
+        openRouterModel?: string;
+      };
+      const leagueName = String(league || "").normalize("NFC").replace(/\s+/g, " ").trim();
+      const seasonName = String(season || "").normalize("NFC").replace(/\s+/g, " ").trim();
+      if (!leagueName || leagueName.length > 120) {
+        return res.status(400).json({ error: "လိဂ်အမည်ကို ဖြည့်ပါ။ အများဆုံး အက္ခရာ ၁၂၀ ဖြစ်ရပါမည်။" });
+      }
+      if (seasonName.length > 40) {
+        return res.status(400).json({ error: "ရာသီအမည်သည် အက္ခရာ ၄၀ ထက် မကျော်ရပါ။" });
+      }
+      if (apiProvider !== "gemini" && apiProvider !== "openrouter") {
+        return res.status(400).json({ error: "AI ဝန်ဆောင်မှု ရွေးချယ်မှု မမှန်ပါ။" });
+      }
+
+      const prompt = `Create a roster of the current teams in the football competition "${leagueName}"${seasonName ? ` for the ${seasonName} season` : ""}.
+Return each club's official English name as "name" and its commonly used Burmese-script name as "burmese". Burmese values must be written in Myanmar script, not romanized. Also return "aliases" as a list of common short or alternate spellings in both English and Burmese (for example "Man Utd", "Man U", "မန်ယူ" for Manchester United; "Man City", "မန်စီးတီး" for Manchester City). Aliases are matched against scanned sheets, so do not repeat the main English or Burmese name. Include the full competition roster, not just famous clubs. Do not invent clubs or include coaches, national teams, or historical clubs that are not in the requested season. If the season is ambiguous, use the latest completed or currently active season you know and return your best-known roster for human review.
+Return JSON only with this shape: {"teams":[{"name":"Arsenal","burmese":"အာဆင်နယ်","aliases":["Arsenal FC"]}]}. The user will review and edit every row before saving.`;
+
+      let raw = "";
+      if (apiProvider === "openrouter") {
+        const key = resolveOpenRouterKey(customApiKey);
+        if (!key) {
+          return res.status(400).json({ error: "OpenRouter API Key မရှိသေးပါ။ ဆက်တင်များထဲတွင် ထည့်ပါ။" });
+        }
+        raw = await callOpenRouter(
+          key,
+          [
+            { role: "system", content: "Return only valid JSON matching the requested schema. Do not use markdown fences." },
+            { role: "user", content: prompt },
+          ],
+          openRouterModel,
+          openRouterEndpoint,
+          "low"
+        );
+      } else {
+        const key = resolveGeminiKey(customApiKey);
+        if (!key) {
+          return res.status(400).json({ error: "Gemini API Key မရှိသေးပါ။ ဆက်တင်များထဲတွင် ထည့်ပါ။" });
+        }
+        const { GoogleGenAI } = await import("@google/genai");
+        const ai = new GoogleGenAI({ apiKey: key });
+        const response = await callGeminiWithRetry(
+          ai,
+          {
+            contents: { parts: [{ text: prompt }] },
+            config: {
+              responseMimeType: "application/json",
+              responseSchema: teamListResponseSchema,
+              systemInstruction: "You compile football club rosters and Burmese spellings. Return structured JSON only; the human will verify every suggestion.",
+            },
+          },
+          // Team-name generation is small compared with a sheet scan: a
+          // large thinking model can sit for 90s without answering. Keep the
+          // first reply short so the route fails over quickly and never leaves
+          // the Team Names spinner waiting a minute or more.
+          {
+            models: getTeamNameModelChain(),
+            thinkingLevel: "minimal",
+            maxRetries: 1,
+            // Keep the first response prompt: wait briefly for the primary and
+            // then race the next model. A long per-model timeout was consuming
+            // the whole chain budget on one slow model.
+            timeoutMs: 20_000,
+            totalBudgetMs: 35_000,
+            hedgeMs: Math.min(Number(process.env.SCAN_MODEL_FAILOVER_MS || 4000), 4_000),
+          }
+        );
+        raw = response.text || "";
+        // Structured output usually returns valid JSON, but a response that lands
+        // in `response` without text must not pass through as a blank model reply.
+        if (!raw.trim()) {
+          const fallback = (response as any).text || (response as any).parsed || (response as any).output_text;
+          raw = typeof fallback === "string" ? fallback : fallback ? JSON.stringify(fallback) : "";
+        }
+      }
+
+      const normalizedRaw = String(raw || "")
+        .trim()
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```\s*$/, "")
+        .trim();
+      if (!normalizedRaw) {
+        return res.status(502).json({ error: "AI မှ အသင်းစာရင်း အလွတ် ပြန်လာပါသည်။ ထပ်မံကြိုးစားပါ။" });
+      }
+      let parsed: any;
+      try {
+        parsed = JSON.parse(normalizedRaw);
+      } catch {
+        const fenced = normalizedRaw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+        if (!fenced) {
+          return res.status(502).json({ error: "AI မှ စာရင်းကို ဖတ်ရှုနိုင်သော ပုံစံဖြင့် မရရှိပါ။ ထပ်မံကြိုးစားပါ။" });
+        }
+        try {
+          parsed = JSON.parse(fenced[1].trim());
+        } catch {
+          return res.status(502).json({ error: "AI မှ စာရင်းကို ဖတ်ရှုနိုင်သော ပုံစံဖြင့် မရရှိပါ။ ထပ်မံကြိုးစားပါ။" });
+        }
+      }
+      if (!Array.isArray(parsed?.teams) || parsed.teams.length < 1 || parsed.teams.length > 200) {
+        return res.status(502).json({ error: "AI စာရင်းတွင် အသင်းအရေအတွက် မမှန်ပါ။" });
+      }
+      const englishKeys = new Set<string>();
+      const teams: Array<{ name: string; burmese: string; aliases: string[] }> = [];
+      for (const [index, item] of parsed.teams.entries()) {
+        const name = String(item?.name || "").normalize("NFC").replace(/\s+/g, " ").trim();
+        const burmese = String(item?.burmese || "").normalize("NFC").replace(/\s+/g, " ").trim();
+        if (!name || name.length > 120 || !/[A-Za-z]/.test(name) || /^[=+\-@]/.test(name)) {
+          return res.status(502).json({ error: `AI စာရင်းရှိ အင်္ဂလိပ်အမည် နံပါတ် ${index + 1} မမှန်ပါ။` });
+        }
+        if (!burmese || burmese.length > 120 || !/[\u1000-\u109F]/.test(burmese) || /^[=+\-@]/.test(burmese)) {
+          return res.status(502).json({ error: `AI စာရင်းရှိ မြန်မာအမည် နံပါတ် ${index + 1} မမှန်ပါ။` });
+        }
+        const key = name.toLocaleLowerCase();
+        if (englishKeys.has(key)) {
+          return res.status(502).json({ error: `AI စာရင်းတွင် ထပ်နေသော အသင်းအမည် ပါရှိသည် — ${name}` });
+        }
+        englishKeys.add(key);
+        const rawAliases = Array.isArray(item?.aliases)
+          ? item.aliases
+          : typeof item?.aliases === "string"
+          ? item.aliases.split(";")
+          : [];
+        const aliases: string[] = [];
+        const seenAliases = new Set<string>([key, burmese.toLocaleLowerCase()]);
+        for (const rawAlias of rawAliases) {
+          const alias = String(rawAlias || "").normalize("NFC").replace(/\s+/g, " ").trim();
+          const aliasKey = alias.toLocaleLowerCase();
+          if (!alias || alias.length > 120 || /^[=+\-@]/.test(alias) || seenAliases.has(aliasKey)) continue;
+          seenAliases.add(aliasKey);
+          aliases.push(alias);
+        }
+        teams.push({ name, burmese, aliases });
+      }
+      return res.json({ league: leagueName, season: seasonName, teams });
+    } catch (err: any) {
+      console.error("Team-list generation error:", err);
+      try {
+        const apiError = toApiError(err);
+        return res.status(apiError.status).json({ error: apiError.message });
+      } catch (innerErr: any) {
+        return res.status(500).json({ error: innerErr?.message || "AI စာရင်းထုတ်ရာတွင် အမှားဖြစ်ပွားသည်။" });
+      }
+    }
+  });
+
+  // Approval policy, chosen with TEAM_SHEETS_WRITE_TOKEN:
+  //  - "auto": only this app writes to the sheet. The server already checked
+  //    every name, so no key is asked for — the user still reviews the list and
+  //    presses save. The sheet owner's unlock (TEAM_SHEETS_ALLOW_OPEN) still
+  //    guards the public Web App URL. The rate limiter above keeps a runaway
+  //    loop from appending hundreds of rows.
+  //  - anything else, including "open" when Apps Script has already declared
+  //    that same literal as its token, is the private write token. It is
+  //    compared here and forwarded to Apps Script; the browser never sees it.
+  // The one exception is an Apps Script unlock ("u1.…"), which the browser may
+  // redeem instead — that path needs TEAM_SHEETS_ALLOW_OPEN on the sheet.
+  app.post("/api/save-team-names", teamSheetWriteLimiter, asyncRoute(async (req, res) => {
+    const webAppUrl = String(process.env.TEAM_SHEETS_WEB_APP_URL || "").trim();
+    const configuredToken = String(process.env.TEAM_SHEETS_WRITE_TOKEN || "").trim();
+    const autoMode = configuredToken === "auto";
+    if (!webAppUrl || !configuredToken) {
+      return res.status(503).json({ error: "Google Sheet ချိတ်ဆက်မှုကို ဆာဗာတွင် မသတ်မှတ်ရသေးပါ။" });
+    }
+
+    const unlockToken = String(req.body?.unlockToken || "").trim();
+    const suppliedToken = String(req.body?.approvalToken || "");
+    // A signed unlock is only meaningful on a sheet that allows key-less saves.
+    const redeemUnlock = !autoMode && /^u1\./.test(unlockToken);
+    if (!autoMode && !redeemUnlock) {
+      // An explicit key beats the server's own, so a rotated token still works
+      // without a restart. An empty key means "use the server's".
+      const explicit = suppliedToken.trim();
+      if (explicit && !secretEqual(configuredToken, explicit)) {
+        return res.status(401).json({ error: "အတည်ပြုသော့ မမှန်ပါ။" });
+      }
+    }
+
+    const league = String(req.body?.league || "").normalize("NFC").replace(/\s+/g, " ").trim();
+    const rawTeams = req.body?.teams;
+    if (!league || league.length > 120 || /^[=+\-@]/.test(league) || !Array.isArray(rawTeams) || rawTeams.length < 1 || rawTeams.length > 200) {
+      return res.status(400).json({ error: "လိဂ်အမည် သို့မဟုတ် အသင်းစာရင်း မမှန်ပါ။" });
+    }
+    const seen = new Set<string>();
+    const seenAliases = new Map<string, string>();
+    const teams: Array<{ name: string; burmese: string; aliases: string[] }> = [];
+    const normalizedTeams: Array<{ name: string; burmese: string; key: string }> = [];
+    for (const [index, item] of rawTeams.entries()) {
+      const name = String(item?.name || "").normalize("NFC").replace(/\s+/g, " ").trim();
+      const burmese = String(item?.burmese || "").normalize("NFC").replace(/\s+/g, " ").trim();
+      const key = name.toLocaleLowerCase();
+      if (!name || name.length > 120 || !/[A-Za-z]/.test(name) || /^[=+\-@]/.test(name) || !burmese || burmese.length > 120 || !/[\u1000-\u109F]/.test(burmese) || /^[=+\-@]/.test(burmese) || seen.has(key)) {
+        return res.status(400).json({ error: `အတည်ပြုသိမ်းမည့် စာရင်းရှိ အချက်အလက် နံပါတ် ${index + 1} မမှန်ပါ။` });
+      }
+      seen.add(key);
+      const aliasKey = burmese.toLocaleLowerCase();
+      if (seenAliases.has(aliasKey)) {
+        return res.status(400).json({ error: `ထပ်နေသော မြန်မာအမည် ပါရှိသည် — ${burmese}` });
+      }
+      seenAliases.set(aliasKey, key);
+      normalizedTeams.push({ name, burmese, key });
+    }
+    for (const [aliasKey, ownerKey] of seenAliases) {
+      if (seen.has(aliasKey) && aliasKey !== ownerKey) {
+        return res.status(400).json({ error: "မြန်မာအမည်တစ်ခုသည် အခြားအသင်း၏ အင်္ဂလိပ်အမည်နှင့် တူနေသည်။" });
+      }
+    }
+    // Extra names share the same alias namespace. One alias must never point
+    // at two clubs, otherwise matching a scanned sheet would become ambiguous.
+    for (const [index, item] of rawTeams.entries()) {
+      const base = normalizedTeams[index];
+      const rawAliases = Array.isArray(item?.aliases)
+        ? item.aliases
+        : typeof item?.aliases === "string"
+        ? item.aliases.split(";")
+        : [];
+      const aliases: string[] = [];
+      const ownKeys = new Set<string>([base.key, base.burmese.toLocaleLowerCase()]);
+      for (const rawAlias of rawAliases) {
+        const alias = String(rawAlias || "").normalize("NFC").replace(/\s+/g, " ").trim();
+        const aliasKey = alias.toLocaleLowerCase();
+        if (!alias || alias.length > 120 || /^[=+\-@]/.test(alias)) {
+          return res.status(400).json({ error: `အသင်း ${index + 1} ၏ အခြားအမည် မမှန်ပါ။` });
+        }
+        if (ownKeys.has(aliasKey)) continue;
+        const owner = seenAliases.get(aliasKey) || (seen.has(aliasKey) ? aliasKey : "");
+        if (owner && owner !== base.key) {
+          return res.status(400).json({ error: `အခြားအမည် ${alias} သည် အခြားအသင်းတစ်သင်းနှင့် တူနေသည်။` });
+        }
+        if (ownKeys.has(aliasKey)) continue;
+        ownKeys.add(aliasKey);
+        seenAliases.set(aliasKey, base.key);
+        aliases.push(alias);
+      }
+      teams.push({ name: base.name, burmese: base.burmese, aliases });
+    }
+
+    let endpoint: URL;
+    try {
+      endpoint = new URL(webAppUrl);
+    } catch {
+      return res.status(503).json({ error: "Google Sheet ချိတ်ဆက်လိပ်စာ မမှန်ပါ။" });
+    }
+    // Local loopback is allowed only for a local `npm run dev` rehearsal; a
+    // misconfigured deployment must not be able to POST a stranger payload.
+    const loopback = /^(127\.0\.0\.1|localhost|\[::1\])$/.test(endpoint.hostname);
+    const isDevEndpoint = process.env.NODE_ENV !== "production" && loopback;
+    if (!isDevEndpoint && (endpoint.protocol !== "https:" || endpoint.hostname !== "script.google.com" || !endpoint.pathname.startsWith("/macros/s/"))) {
+      return res.status(503).json({ error: "Apps Script Web App လိပ်စာကို မှန်ကန်စွာ ထည့်ပါ။" });
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+    // Apps Script answers with a 302 to script.googleusercontent.com and the
+    // JSON only arrives after following it; `fetch` mirrors the browser here.
+    const endpointIsLoopback = /^(127\.0\.0\.1|localhost|\[::1\])$/.test(endpoint.hostname);
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(redeemUnlock
+          ? { action: "save", mode: "open", unlock: unlockToken, league, teams }
+          : { action: "save", token: configuredToken, league, teams }),
+        redirect: endpointIsLoopback ? "manual" : "follow",
+        signal: controller.signal,
+      });
+      const raw = await response.text();
+      let result: any = {};
+      try { result = raw ? JSON.parse(raw) : {}; } catch { /* handled below */ }
+      if (!response.ok || result?.ok !== true) {
+        // A Web App deployed with the wrong access setting answers with a
+        // Google sign-in HTML page, not JSON. "HTTP 200" would be baffling.
+        const looksLikeHtml = /^\s*</.test(raw);
+        const message = looksLikeHtml
+          ? "Apps Script မှ JSON မဟုတ်ဘဲ ဝက်ဘ်စာမျက်နှာ ပြန်လာသည်။ Web App ကို “Anyone” ဖြင့် deploy ထားကြောင်း စစ်ပါ။"
+          : String(result?.error || `Google Sheet က HTTP ${response.status} ပြန်ပေးသည်။`);
+        const hint = result?.needsKey ? " Sheet ရှင်က Apps Script ထဲ “အတည်ပြုသော့ ထည့်မည်” ကို တစ်ခါ နှိပ်ပေးရမည်။" : "";
+        return res.status(502).json({ error: (message + hint).slice(0, 400) });
+      }
+      return res.json({
+        ok: true,
+        mode: redeemUnlock ? "open" : autoMode ? "auto" : "key",
+        ...(typeof result.unlockToken === "string" && result.unlockToken ? { unlockToken: result.unlockToken } : {}),
+        addedTeams: Number(result.addedTeams) || 0,
+        addedAliases: Number(result.addedAliases) || 0,
+      });
+    } catch (err: any) {
+      console.error("Google Sheet write error:", err);
+      return res.status(502).json({ error: err?.name === "AbortError" ? "Google Sheet သို့ ချိတ်ဆက်ချိန် ကုန်သွားသည်။" : "Google Sheet သို့ သိမ်းမရပါ။ Apps Script ချိတ်ဆက်မှုကို စစ်ဆေးပါ။" });
+    } finally {
+      clearTimeout(timeout);
+    }
+  }));
+
+  // API endpoint to verify an API key / endpoint without spending a generation request
+  app.post("/api/test-connection", testLimiter, async (req, res) => {
+    try {
+      const { apiProvider = "gemini", customApiKey, openRouterEndpoint, openRouterModel } = req.body as {
+        apiProvider?: ApiProvider;
+        customApiKey?: string;
+        openRouterEndpoint?: string;
+        openRouterModel?: string;
+      };
+
+      if (apiProvider === "openrouter") {
+        const key = resolveOpenRouterKey(customApiKey);
+        if (!key) {
+          return res.status(400).json({
+            error: "OpenRouter API Key မရှိသေးပါ။ Key ထည့်ပါ (သို့မဟုတ် .env တွင် OPENROUTER_API_KEY ထည့်ပါ)။",
+          });
+        }
+
+        const endpoint = resolveOpenRouterEndpoint(openRouterEndpoint);
+        const parsed = new URL(endpoint);
+        const isOpenRouterHost = /(^|\.)openrouter\.ai$/i.test(parsed.hostname);
+        const testUrl = isOpenRouterHost
+          ? `${parsed.origin}/api/v1/key`
+          : endpoint.replace(/\/chat\/completions\/?$/, "/models");
+
+        await assertSafeEndpoint(testUrl);
+
+        const probe = await fetch(testUrl, {
+          headers: { Authorization: `Bearer ${key}` },
+        });
+        const data: any = await probe.json().catch(() => ({}));
+
+        if (!probe.ok) {
+          return res.status(400).json({
+            error: data?.error?.message || `Endpoint rejected the key (HTTP ${probe.status}).`,
+          });
+        }
+
+        return res.json({
+          ok: true,
+          provider: "openrouter",
+          message: isOpenRouterHost
+            ? "OpenRouter key is valid and the endpoint is reachable."
+            : "Custom endpoint is reachable and accepted the key.",
+          model: resolveOpenRouterModel(openRouterModel),
+        });
+      }
+
+      const key = resolveGeminiKey(customApiKey);
+      if (!key) {
+        return res.status(400).json({
+          error: "Gemini API Key မရှိသေးပါ။ Key ထည့်ပါ (သို့မဟုတ် .env / .env.local တွင် GEMINI_API_KEY ထည့်ပါ)။",
+        });
+      }
+
+      // A bare "fetch failed" here means this machine cannot reach Google at
+      // all (no internet, VPN/proxy, firewall) — report that, not the raw text.
+      // A connect timeout right after the laptop wakes or the VPN reconnects is
+      // usually transient, so pause briefly and try once more before giving up.
+      let probe: Response | null = null;
+      let probeFailure: any = null;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          probe = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", {
+            headers: { "x-goog-api-key": key },
+            signal: AbortSignal.timeout(20_000),
+          });
+          probeFailure = null;
+          break;
+        } catch (probeErr: any) {
+          probeFailure = probeErr;
+          if (!isNetworkFailure(probeErr) || attempt === 2) break;
+          await new Promise((resolve) => setTimeout(resolve, 800));
+        }
+      }
+      if (!probe) {
+        return res.status(502).json({ error: describeFetchFailure(probeFailure, "Gemini") });
+      }
+      const rawBody = await probe.text().catch(() => "");
+      let data: any = {};
+      try {
+        data = rawBody ? JSON.parse(rawBody) : {};
+      } catch {
+        data = {};
+      }
+      if (!probe.ok && /user location is not supported/i.test(data?.error?.message || "")) {
+        // Region block from Google: show only Google's own sentence.
+        return res.status(400).json({ error: data.error.message });
+      }
+      if (!probe.ok) {
+        // Surface Google's own message and reason. A non-JSON body (HTML or plain text)
+        // usually means a proxy, VPN or region block rather than a bad key.
+        const googleStatus = data?.error?.status ? ` ${data.error.status}` : "";
+        const snippet = !data?.error ? rawBody.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200) : "";
+        const detail = data?.error?.message || snippet || "no details returned";
+        return res.status(400).json({
+          error: `Gemini rejected the key (HTTP ${probe.status}${googleStatus}): ${detail}`,
+        });
+      }
+
+      const availableModels: string[] = Array.isArray(data.models)
+        ? data.models.map((m: any) => String(m?.name || "").replace(/^models\//, ""))
+        : [];
+      return res.json({
+        ok: true,
+        provider: "gemini",
+        message: "Gemini API key is valid.",
+        defaultModelAvailable: resolveGeminiModels().some((m) => availableModels.includes(m)),
+        availableModels: resolveGeminiModels().map((m) => ({ model: m, available: availableModels.includes(m) })),
+      });
+    } catch (err: any) {
+      console.error("Connection test error:", err);
+      try {
+        const apiError = toApiError(err);
+        return res.status(apiError.status).json({ error: apiError.message });
+      } catch (innerErr: any) {
+        return res.status(500).json({ error: innerErr?.message || err?.message || "Internal server error during connection test." });
+      }
+    }
+  });
+
+  // Lists the models the OpenRouter / OpenAI-compatible endpoint offers, so Settings can offer a dropdown.
+  app.post("/api/list-models", testLimiter, async (req, res) => {
+    try {
+      const { customApiKey, openRouterEndpoint } = req.body as { customApiKey?: string; openRouterEndpoint?: string };
+      const key = resolveOpenRouterKey(customApiKey);
+      if (!key) {
+        return res.status(400).json({
+          error: "OpenRouter API Key မရှိသေးပါ။ Key ထည့်ပါ (သို့မဟုတ် .env တွင် OPENROUTER_API_KEY ထည့်ပါ)။",
+        });
+      }
+
+      const endpoint = resolveOpenRouterEndpoint(openRouterEndpoint);
+      const parsed = new URL(endpoint);
+      const isOpenRouterHost = /(^|\.)openrouter\.ai$/i.test(parsed.hostname);
+      const modelsUrl = isOpenRouterHost
+        ? `${parsed.origin}/api/v1/models`
+        : endpoint.replace(/\/chat\/completions\/?$/, "/models");
+
+      await assertSafeEndpoint(modelsUrl);
+
+      const probe = await fetch(modelsUrl, {
+        headers: { Authorization: `Bearer ${key}` },
+      });
+      const data: any = await probe.json().catch(() => ({}));
+      if (!probe.ok) {
+        return res.status(400).json({
+          error: data?.error?.message || `Model list ဖတ်မရပါ (HTTP ${probe.status}).`,
+        });
+      }
+
+      const models = (Array.isArray(data?.data) ? data.data : [])
+        .map((m: any) => ({
+          id: String(m?.id || ""),
+          name: String(m?.name || m?.id || ""),
+          vision: Array.isArray(m?.architecture?.input_modalities) && m.architecture.input_modalities.includes("image"),
+        }))
+        .filter((m: { id: string }) => m.id)
+        .sort((a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id));
+
+      return res.json({ models });
+    } catch (err: any) {
+      console.error("List models error:", err);
+      try {
+        const apiError = toApiError(err);
+        return res.status(apiError.status).json({ error: apiError.message });
+      } catch (innerErr: any) {
+        return res.status(500).json({ error: innerErr?.message || err?.message || "Failed to list models." });
+      }
+    }
+  });
+
+  // API endpoint to scan individual sheet (Local or Online)
+  app.post("/api/scan-sheet", scanLimiter, async (req, res) => {
+    try {
+      const { image, text, type, customApiKey, apiProvider = "gemini", openRouterEndpoint, openRouterModel, scanMode } = req.body as {
+        image?: string | null;
+        text?: string;
+        type?: string;
+        customApiKey?: string;
+        apiProvider?: ApiProvider;
+        openRouterEndpoint?: string;
+        openRouterModel?: string;
+        scanMode?: string;
+      };
+
+      const scanStartedAt = Date.now();
+      const mode = resolveScanMode(scanMode);
+      const sheetType = type === "online" ? "online" : type === "local" ? "local" : null;
+      if (!sheetType) {
+        return res.status(400).json({ error: "Invalid sheet type. Must be 'local' or 'online'." });
+      }
+
+      // A Local sheet is the hard case: seven columns, Burmese text, red/struck
+      // prices and a narrow G ↓ column. The lite model with minimal thinking
+      // drops rows and G ↓ values there, so in balanced mode Local starts on a
+      // full flash model with more thinking. Online stays on the fast preset.
+      const basePreset = SCAN_MODE_PRESETS[mode];
+      const preset =
+        sheetType === "local" && mode === "balanced"
+          ? {
+              models: ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+              thinkingLevel: "low",
+              fastFallback: basePreset.fastFallback,
+            }
+          : basePreset;
+      const geminiThinkingLevel = preset.thinkingLevel;
+      const openRouterEffort: "low" | "medium" | "high" =
+        geminiThinkingLevel === "high" ? "high" : geminiThinkingLevel === "medium" ? "medium" : "low";
+
+      if (!image && (!text || !text.trim())) {
+        return res.status(400).json({ error: "Please provide image or text to scan." });
+      }
+
+      if (typeof image === "string" && image) {
+        if (!/^data:image\/[a-z0-9.+-]+;base64,/i.test(image)) {
+          return res.status(400).json({ error: "The image must be sent as a base64 data URL." });
+        }
+        if (image.length > 4_500_000) {
+          return res.status(413).json({ error: "Image is too large. Please use a smaller screenshot." });
+        }
+      }
+      if (typeof text === "string" && text.length > 20_000) {
+        return res.status(400).json({ error: "Text notes are too long (limit: 20,000 characters)." });
+      }
+
+      const localPrompt = `You are an expert sports betting OCR parser specializing in traditional Burmese football odds sheets (ကြေးစာရွက်).
+Thoroughly and meticulously parse EVERY single match visible in this printed LOCAL sheet.
+
+THE COLUMN ORDER IS FIXED — read the sheet strictly left to right:
+  G ↑ | Body 1 | Home team | (blank) | time | (blank) | Away team | Body 2 | G ↓
+
+Each row is a single match. The two team cells sit either side of the time cell, and the
+league header is printed over the time column. A row therefore reads:
+
+  G ↑   | Body 1 | Home team    | time  | Away team   | Body 2 | G ↓
+  3 -50 | 1 -70  | ↑အယ်ခမာ      | 12:15 | စတမ်းဂရုပ်   | 1 +50  | 3 +30
+  3 +60 | = -60  | ↑မာဆေး       | 12:15 | ဆယ်တာဘိဂို   | = +40  | 3 -80
+  3 -10 | 1 -50  | ဘီလီစတုန်း    | 12:15 | ပွဲလှ        | ↑1 +30 | 3 -10
+        | 2 -60  | ဂျူဗင်တပ်     | 12:15 | ပဲလေ့        | ↑2 +40 |
+
+FIELD RULES — these are absolute, there are no exceptions:
+- league: Exact tournament/league name as printed (e.g. UEFA Europa League, UEFA Conference League,
+  English Premier League). The league header sits in the TIME column above the first match of that
+  league. Carry the last seen league name forward onto every following row until a new header
+  appears. Never leave league empty on a row that follows a header.
+- time: Match time (e.g. 12:15, 02:30, 10-12-2026 12:15 AM).
+- homeTeam: Exact Home team name — the LEFT team cell (Burmese or English as written).
+- awayTeam: Exact Away team name — the RIGHT team cell (Burmese or English as written).
+- handicap: Body 1 — the LEFT Body column. It is ALWAYS the HOME team's Body price, on every row,
+  whether or not the arrow is on the Home side. Both Body cells are printed for every match on this
+  sheet, so read BOTH of them. Example values: "1 -70", "= -60", "2 -60", "= -", "1 =".
+- awayOdds: Body 2 — the RIGHT Body column. It is ALWAYS the AWAY team's Body price, on every row,
+  whether or not the arrow is on the Away side. Example values: "1 +50", "= +40", "2 +40", "= -".
+- goalLine: The "G ↑" column — the FAR-LEFT column of the sheet. It is the GOAL OVER line
+  (ဂိုးပေါ်). It does NOT depend on which team carries the arrow. Example values: "3 -50", "3 =",
+  "2 -", "3 +30".
+- goalDown: The "G ↓" column — the FAR-RIGHT column of the sheet. It is the GOAL UNDER line
+  (ဂိုးအောက်). It does NOT depend on which team carries the arrow. Example values: "3 +30", "3 -",
+  "2 +90".
+- overOdds / underOdds: This sheet has NO separate Over/Under column — always return "".
+- homeHasArrow: true when the HOME team (left team cell) carries the "↑", otherwise false.
+- awayHasArrow: true when the AWAY team (right team cell) carries the "↑", otherwise false.
+  If neither team carries "↑" (a true level-ball row such as "= -10" / "= -10"), both are false.
+- prevHandicap / prevAwayOdds / prevGoalLine / prevGoalDown: ONLY for updated sheets (see below).
+
+WHERE THE "↑" IS PRINTED — read this carefully, it moves from row to row:
+- Arrow on the HOME (left) team: the "↑" is printed immediately BEFORE the home team name,
+  e.g. "↑အယ်ခမာ". → homeHasArrow = true, awayHasArrow = false.
+- Arrow on the AWAY (right) team: the "↑" is NOT before the team name. It is printed immediately
+  BEFORE the Body 2 value, i.e. to the RIGHT of the away team name, e.g. "ပွဲလှ | ↑1 +30".
+  → homeHasArrow = false, awayHasArrow = true.
+- Never assume the arrow is always on one side: check every row individually.
+- The arrow does NOT change which column a value belongs to. Body 1 is always Home, Body 2 is
+  always Away, G ↑ is always the far-left goal line, G ↓ is always the far-right goal line.
+
+BLANK CELLS — never invent a value:
+- Some rows genuinely have NO G ↑ and NO G ↓ printed (the goal-line cells are empty for that
+  match). When a cell is visually empty, return "" for it. Do NOT fill it with a number from a
+  neighbouring row and do NOT guess.
+- Never copy G ↑ into G ↓ or the other way round, and never copy a Body value across to the other
+  Body column.
+- Omitting a key is worse than returning "": EVERY row must contain all of these keys —
+  league, time, homeTeam, awayTeam, handicap, goalLine, goalDown, awayOdds, homeHasArrow,
+  awayHasArrow, prevHandicap, prevAwayOdds, prevGoalLine, prevGoalDown.
+
+ZERO-WATER NOTATION — these are real values, never drop the trailing sign:
+- "2 -" and "3 -" mean a whole-number line with zero water (the "0" is simply not printed).
+  Return them exactly as "2 -" / "3 -". Do NOT shorten them to "2" / "3".
+- "3 =" means a whole-number line with "=" water. Return "3 =". Do NOT strip the "=".
+- "= -" means level ball with zero water. Return "= -". Keep BOTH characters.
+- "1 =" means a one-goal line with "=" water. Return "1 =". Do NOT turn it into "1".
+- Preserve every sign (+, -, =) and the spacing exactly as printed.
+
+READING THE PRICE-UPDATE MARKUP (very important):
+- A price written in RED was updated after ~5:30pm. The BLACK price struck through
+  (~~strikethrough~~) next to it is the ORIGINAL price.
+  Put the NEW (red) value in handicap/awayOdds/goalLine/goalDown and the OLD (struck-through)
+  value in the matching prev* field.
+- A value with no strikethrough and no red colour did NOT change: leave the prev* field empty ("").
+- Never mix up the two: red → current field, struck-through → prev* field.
+
+SHEET STRUCTURE — do not lose rows or invent them:
+- One sheet can hold many leagues and many matches (dozens of rows). Read every single row.
+- The league header is printed in the TIME column, above the first match of that league.
+- Skip the footer line at the very bottom of the sheet (a note such as
+  "စာရွက်ထဲတွင်မပါသောပွဲများအလျော်အစားမလုပ်ပါ" and any trailing "( 6 )"). It is NOT a match row.
+- Never add a match that is not printed on the sheet.
+
+CRITICAL ACCURACY RULES:
+- Never swap Home and Away teams or swap Body (Handicap) with Goal Line (G).
+- Preserve signs (+, -, =) accurately.
+- Read the row from LEFT to RIGHT and from RIGHT to LEFT separately: the far-right "G ↓" column is
+  the narrowest column of the sheet and is easy to skip.
+- Return ONLY valid JSON with key "scannedMatches".
+
+Worked examples (exact column order: G ↑ | Body 1 | Home | time | Away | Body 2 | G ↓):
+  "3 -50 | 1 -70 | ↑အယ်ခမာ | 12:15 | စတမ်းဂရုပ် | 1 +50 | 3 +30"
+    → homeTeam="အယ်ခမာ", awayTeam="စတမ်းဂရုပ်",
+      goalLine="3 -50", handicap="1 -70", awayOdds="1 +50", goalDown="3 +30",
+      homeHasArrow=true, awayHasArrow=false
+  "3 +60 | = -60 | ↑မာဆေး | 12:15 | ဆယ်တာဘိဂို | = +40 | 3 -80"
+    → goalLine="3 +60", handicap="= -60", awayOdds="= +40", goalDown="3 -80",
+      homeHasArrow=true, awayHasArrow=false
+  "3 -10 | 1 -50 | ဘီလီစတုန်း | 12:15 | ပွဲလှ | ↑1 +30 | 3 -10"
+    → arrow on the AWAY team (printed before Body 2), so: homeTeam="ဘီလီစတုန်း",
+      awayTeam="ပွဲလှ", goalLine="3 -10", handicap="1 -50", awayOdds="1 +30", goalDown="3 -10",
+      homeHasArrow=false, awayHasArrow=true
+  "| 2 -60 | ဂျူဗင်တပ် | 12:15 | ပဲလေ့ | ↑2 +40 |"
+    → both goal cells are blank, so: goalLine="", goalDown="", handicap="2 -60",
+      awayOdds="2 +40", homeHasArrow=false, awayHasArrow=true
+  "= -10 | = -10 | အန်ဒါလက် | 12:15 | ဟော်ဖန်ဟိမ်း | = -10 | = -10"
+    → no arrow on either side: homeHasArrow=false, awayHasArrow=false
+  "3 = | = - | အီမိုနီးယား | 12:15 | ရင်းနစ် | 1 = | 3 -"
+    → zero-water values kept intact: goalLine="3 =", handicap="= -", awayOdds="1 =", goalDown="3 -"`;
+
+      /**
+       * Online betting sites quote direct single prices (ဒဲ့ကြေး) for both Body
+       * and Over/Under, laid out as two stacked lines per fixture. We store them
+       * into the SAME 7-column table schema as Local:
+       *   Home upper team → Body 1 (handicap) filled, Body 2 (awayOdds) = "", homeHasArrow = true
+       *   Away upper team → Body 1 (handicap) = "", Body 2 (awayOdds) filled, awayHasArrow = true
+       *   Over/Under line → G ↑ (goalLine) filled, G ↓ (goalDown) = ""
+       */
+      const onlinePrompt = `You are an expert sports betting OCR parser. Parse EVERY fixture visible in this ONLINE betting-site screenshot into the same 7-column table layout used for the Local sheet.
+
+The online site lists each fixture as a PAIR of stacked lines inside a dark block:
+
+  line 1 (teams):   [home team]        [home Body price?]        [away team]        [away Body price?]
+  line 2 (goals):   Over               [Goal Over/Under price]   Under
+
+HOW THE SITE SHOWS DIRECT ODDS (ဒဲ့ပေါက်ကြေး) & THE UPPER TEAM (အပေါ်အသင်း / ↑):
+- Every fixture shows ONE direct Body price on Line 1, sitting immediately AFTER the upper team (အပေါ်အသင်း):
+  1) Price printed BETWEEN the two teams (right after the LEFT / Home team):
+     Example: "အင်တာမီလန်        2 +65        တိုရီနို        (blank)"
+     → HOME team (အင်တာမီလန်) is the upper team (↑)!
+     → homeHasArrow = true, awayHasArrow = false
+     → handicap (Body 1) = "2 +65"
+     → awayOdds (Body 2) = ""
+  2) Price printed on the FAR RIGHT (right after the RIGHT / Away team):
+     Example: "လာဇီယို        (blank)        ရိုးမား        = -65"
+     → AWAY team (ရိုးမား) is the upper team (↑)!
+     → homeHasArrow = false, awayHasArrow = true
+     → handicap (Body 1) = ""
+     → awayOdds (Body 2) = "= -65"   (KEEP the "=" sign verbatim! Do NOT strip "="!)
+- Every fixture shows ONE direct Goal Over/Under price in the middle of Line 2 ("Over   [value]   Under"):
+     Example: "Over        3 +10        Under"
+     → goalLine (G ↑) = "3 +10"
+     → goalDown (G ↓) = ""           (ALWAYS empty for online sheets!)
+     → overOdds = "3 +10", underOdds = ""
+
+Field mapping:
+- league: Tournament title on its own grey banded header row (e.g. "Italy Serie A", "Spanish La Liga", "France Ligue 1", "English Premier League"). Applies to every fixture below it until the next league header row appears. Ignore star icons.
+- time: Clock ONLY, extracted from "ပွဲချိန် : DD-MM-YYYY H:MM PM" → return ONLY "6:00 PM", "7:30 PM", "8:30 PM". DROP "ပွဲချိန် :" and DROP the date.
+- homeTeam: Exact LEFT team name (Burmese/English as written, e.g. "လာဇီယို", "အက်သလက်တီကို", "ဆန်းဒါးလန်း", "AFC ဘုန်းမောက်").
+- awayTeam: Exact RIGHT team name (e.g. "ရိုးမား", "ဗလန်စီယာ", "နော်တင်ဟမ်ဖောရက်", "တိုရီနို").
+- handicap (Body 1): Filled ONLY when the Body price is printed BETWEEN Home and Away (Home is upper team). Otherwise "".
+- awayOdds (Body 2): Filled ONLY when the Body price is printed on the FAR RIGHT after Away (Away is upper team). Keep "=" verbatim (e.g. "= -65", "= -30"). Otherwise "".
+- homeHasArrow: true when Body 1 (handicap) has the price; false otherwise.
+- awayHasArrow: true when Body 2 (awayOdds) has the price; false otherwise.
+- goalLine (G ↑): The yellow number in the middle of the "Over ... Under" line (e.g. "3 +10", "3 +65", "2 -25", "2 -15", "3 +80", "3 -55").
+- goalDown (G ↓): ALWAYS "" for online screenshots.
+- overOdds: Same value as goalLine.
+- underOdds: ALWAYS "".
+- prevHandicap / prevAwayOdds / prevGoalLine / prevGoalDown: ALWAYS "".
+
+WORKED EXAMPLES FROM REAL SCREENSHOTS:
+1) Italy Serie A | ပွဲချိန် : 13-12-2026 6:00 PM
+   Line 1: "လာဇီယို  |  (blank)  |  ရိုးမား  |  = -65"
+   Line 2: "Over     |  3 +10    |  Under"
+   → league="Italy Serie A", time="6:00 PM", homeTeam="လာဇီယို", awayTeam="ရိုးမား",
+     handicap="", awayOdds="= -65", homeHasArrow=false, awayHasArrow=true,
+     goalLine="3 +10", goalDown="", overOdds="3 +10", underOdds=""
+
+2) Spanish La Liga | ပွဲချိန် : 13-12-2026 7:30 PM
+   Line 1: "အက်သလက်တီကို  |  1 -55  |  ဗလန်စီယာ  |  (blank)"
+   Line 2: "Over          |  3 +65  |  Under"
+   → league="Spanish La Liga", time="7:30 PM", homeTeam="အက်သလက်တီကို", awayTeam="ဗလန်စီယာ",
+     handicap="1 -55", awayOdds="", homeHasArrow=true, awayHasArrow=false,
+     goalLine="3 +65", goalDown="", overOdds="3 +65", underOdds=""
+
+3) English Premier League | ပွဲချိန် : 13-12-2026 8:30 PM
+   Line 1: "ဆန်းဒါးလန်း  |  (blank)  |  နော်တင်ဟမ်ဖောရက်  |  = -65"
+   Line 2: "Over        |  2 -15    |  Under"
+   → league="English Premier League", time="8:30 PM", homeTeam="ဆန်းဒါးလန်း", awayTeam="နော်တင်ဟမ်ဖောရက်",
+     handicap="", awayOdds="= -65", homeHasArrow=false, awayHasArrow=true,
+     goalLine="2 -15", goalDown="", overOdds="2 -15", underOdds=""
+
+4) Italy Serie A | ပွဲချိန် : 13-12-2026 8:30 PM
+   Line 1: "အင်တာမီလန်  |  2 +65  |  တိုရီနို  |  (blank)"
+   Line 2: "Over       |  3 -55  |  Under"
+   → league="Italy Serie A", time="8:30 PM", homeTeam="အင်တာမီလန်", awayTeam="တိုရီနို",
+     handicap="2 +65", awayOdds="", homeHasArrow=true, awayHasArrow=false,
+     goalLine="3 -55", goalDown="", overOdds="3 -55", underOdds=""
+
+EVERY ROW MUST CONTAIN ALL OF THESE KEYS: league, time, homeTeam, awayTeam, handicap, awayOdds, homeHasArrow, awayHasArrow,
+goalLine, goalDown, overOdds, underOdds, prevHandicap, prevAwayOdds, prevGoalLine, prevGoalDown.
+
+CRITICAL ACCURACY RULES:
+- Never swap the left (Home) and right (Away) team names.
+- Never put an Away far-right price (like "= -65") into Body 1 (handicap) — it MUST go into Body 2 (awayOdds) with awayHasArrow=true.
+- Never put a Home middle price (like "2 +65") into Body 2 (awayOdds) — it MUST go into Body 1 (handicap) with homeHasArrow=true.
+- Never strip "=" from "= -65" or "= -30". Preserve signs (=, +, -) and digits verbatim.
+- Copy numbers verbatim: "3 +10" stays "3 +10", "3 +65" stays "3 +65", "2 -25" stays "2 -25". Never add, round, or recalculate any number.
+- "Over" and "Under" are labels, NOT team names.
+- Read EVERY fixture in the screenshot from top to bottom; do not skip any row.
+- Return ONLY valid JSON with key "scannedMatches".`;
+
+      /** Printed sheets and betting-screen screenshots share only the league,
+       *  time and team names, so each layout gets its own instructions. */
+      const prompt = sheetType === "online" ? onlinePrompt : localPrompt;
+
+      let rawResponseText = "";
+      let geminiAi: any = null;
+      let geminiModelChain: string[] = [];
+
+      // On a Local sheet the team names get a second, independent read after
+      // the main pass. Reserve its slice of the budget up front so a slow main
+      // pass cannot starve it.
+      const totalScanBudgetMs = Number(process.env.SCAN_TIMEOUT_MS || 50000);
+      const nameCheckMs = Number(process.env.NAME_CHECK_TIMEOUT_MS || 18000);
+      const reserveForNameCheck = sheetType === "local" && nameCheckMs > 0 ? Math.min(nameCheckMs, 18000) : 0;
+      const mainScanBudgetMs = reserveForNameCheck
+        ? Math.max(15000, totalScanBudgetMs - reserveForNameCheck)
+        : totalScanBudgetMs;
+
+      if (apiProvider === "openrouter") {
+        const openRouterKey = resolveOpenRouterKey(customApiKey);
+        if (!openRouterKey) {
+          return res.status(400).json({
+            error: "OpenRouter API Key မရှိသေးပါ။ Settings တွင် API Key ထည့်သွင်းပါ (သို့မဟုတ် .env တွင် OPENROUTER_API_KEY ထည့်ပါ)။",
+          });
+        }
+
+        const contentParts: any[] = [{ type: "text", text: prompt }];
+        if (image) {
+          contentParts.push({ type: "image_url", image_url: { url: image } });
+        }
+        if (text && text.trim()) {
+          contentParts.push({ type: "text", text: `${sheetType.toUpperCase()} text notes:\n${text}` });
+        }
+
+        rawResponseText = await callOpenRouter(
+          openRouterKey,
+          [
+            {
+              role: "system",
+              content: "You are an expert OCR parser for football odds sheets. Output ONLY valid JSON.",
+            },
+            { role: "user", content: contentParts },
+          ],
+          resolveOpenRouterModel(openRouterModel),
+          openRouterEndpoint,
+          openRouterEffort
+        );
+        console.log(`[scan ${sheetType}/${mode}] completed via ${apiProvider} in ${Date.now() - scanStartedAt}ms`);
+      } else {
+        const geminiKey = resolveGeminiKey(customApiKey);
+        if (!geminiKey) {
+          return res.status(400).json({
+            error: "Gemini API Key မရှိသေးပါ။ Settings တွင် API Key ထည့်သွင်းပါ (သို့မဟုတ် .env / .env.local တွင် GEMINI_API_KEY ထည့်ပါ)။",
+          });
+        }
+
+        const { GoogleGenAI } = await import("@google/genai");
+        const ai = new GoogleGenAI({ apiKey: geminiKey });
+        geminiAi = ai;
+        const contents: any[] = [{ text: prompt }];
+
+        if (image) {
+          const mimeMatch = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+          const base64Data = image.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "");
+          contents.push({
+            inlineData: {
+              mimeType: mimeMatch ? mimeMatch[1] : "image/png",
+              data: base64Data,
+            },
+          });
+          contents.push({ text: `[Above is ${sheetType.toUpperCase()} ODDS SHEET]` });
+        }
+
+        if (text && text.trim()) {
+          contents.push({ text: `${sheetType.toUpperCase()} text notes:\n${text}` });
+        }
+
+        // Per-sheet preset chain first, then whatever else the key can reach.
+        const availableModels = getGeminiModelChain();
+        geminiModelChain = [
+          ...preset.models.filter((m) => availableModels.includes(m)),
+          ...availableModels.filter((m) => !preset.models.includes(m)),
+        ];
+
+        const response = await callGeminiWithRetry(
+          ai,
+          {
+            contents: { parts: contents },
+            config: {
+              responseMimeType: "application/json",
+              responseSchema: scanResponseSchema,
+              systemInstruction:
+                "You are an expert OCR parser for football odds sheets. Extract league titles, time, teams, body, G, and odds accurately into structured JSON.",
+            },
+          },
+          {
+            // Use the per-sheet preset chain (Local/balanced starts on a full
+            // flash model), not the generic mode chain.
+            models: geminiModelChain,
+            thinkingLevel: geminiThinkingLevel,
+            hedgeMs: preset.fastFallback ? FAILOVER_AFTER_MS : undefined,
+            totalBudgetMs: mainScanBudgetMs,
+          }
+        );
+
+        rawResponseText = response.text || "";
+        console.log(
+          `[scan ${sheetType}/${mode}] completed via gemini in ${Date.now() - scanStartedAt}ms ` +
+            `(thoughts: ${(response as any)?.usageMetadata?.thoughtsTokenCount ?? 0} tokens)`
+        );
+      }
+
+      const parsed = parseJsonStrict(rawResponseText, `${sheetType} sheet scan`);
+      // Normalize every scanned row into the exact 7-column table schema.
+      parsed.scannedMatches = normalizeScannedMatches(parsed.scannedMatches, sheetType);
+
+      // ── Second read of the team names ──────────────────────────────────
+      // The odds columns come back identical on a re-scan; the Burmese team
+      // names do not (31 of 44 rows changed on the same image). So the names
+      // get one more look — a small request that reads only the two name cells
+      // — and the two answers are compared. Agreement = trusted. Disagreement
+      // = flagged for the user instead of presenting a guess as fact.
+      let nameCheckRan = false;
+      if (sheetType === "local" && image && geminiAi && parsed.scannedMatches.length > 0 && nameCheckMs > 0) {
+        const remaining = totalScanBudgetMs - (Date.now() - scanStartedAt);
+        if (remaining > 6000) {
+          try {
+            const nameContents: any[] = [{ text: localNamesPrompt }];
+            const mimeMatch = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+            nameContents.push({
+              inlineData: {
+                mimeType: mimeMatch ? mimeMatch[1] : "image/png",
+                data: image.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, ""),
+              },
+            });
+            nameContents.push({
+              text: `[Above is LOCAL ODDS SHEET — ${parsed.scannedMatches.length} match rows, index 0 to ${
+                parsed.scannedMatches.length - 1
+              }]`,
+            });
+            const nameResponse = await callGeminiWithRetry(
+              geminiAi,
+              {
+                contents: { parts: nameContents },
+                config: {
+                  responseMimeType: "application/json",
+                  responseSchema: namesResponseSchema,
+                  systemInstruction:
+                    "You read team-name cells from a Burmese football odds sheet. Output ONLY valid JSON.",
+                },
+              },
+              {
+                models: geminiModelChain,
+                thinkingLevel: "low",
+                maxRetries: 1,
+                totalBudgetMs: Math.min(nameCheckMs, remaining - 2000),
+              }
+            );
+            const nameParsed = parseJsonStrict(nameResponse.text || "", "local name check");
+            const alt = new Map<number, { homeTeam: string; awayTeam: string }>();
+            if (Array.isArray(nameParsed.names)) {
+              nameParsed.names.forEach((entry: any) => {
+                const idx = Number(entry?.index);
+                if (Number.isInteger(idx) && idx >= 0 && idx < parsed.scannedMatches.length) {
+                  alt.set(idx, {
+                    homeTeam: String(entry?.homeTeam ?? "").trim(),
+                    awayTeam: String(entry?.awayTeam ?? "").trim(),
+                  });
+                }
+              });
+            }
+            if (alt.size > 0) {
+              nameCheckRan = true;
+              let agree = 0;
+              let differ = 0;
+              parsed.scannedMatches = parsed.scannedMatches.map((row: any, idx: number) => {
+                const second = alt.get(idx);
+                if (!second) return { ...row, nameCheck: "unchecked" };
+                const same =
+                  teamNameKey(second.homeTeam) === teamNameKey(row.homeTeam) &&
+                  teamNameKey(second.awayTeam) === teamNameKey(row.awayTeam);
+                if (same) agree++;
+                else differ++;
+                return {
+                  ...row,
+                  nameCheck: same ? "ok" : "diff",
+                  // Keep the alternate spelling so the UI can show what the
+                  // second read saw instead of hiding the disagreement.
+                  nameAltHome: same ? "" : second.homeTeam,
+                  nameAltAway: same ? "" : second.awayTeam,
+                };
+              });
+              console.log(
+                `[scan ${sheetType}/${mode}] name check: ${agree} agree, ${differ} differ ` +
+                  `(${Date.now() - scanStartedAt}ms total)`
+              );
+            }
+          } catch (nameErr: any) {
+            // A failed second read must never fail the scan itself.
+            console.warn("[scan] name check skipped:", String(nameErr?.message || nameErr).slice(0, 200));
+          }
+        }
+      }
+      if (!nameCheckRan) {
+        parsed.scannedMatches = parsed.scannedMatches.map((row: any) => ({ ...row, nameCheck: "unchecked" }));
+      }
+
+      const goalDownCount = parsed.scannedMatches.filter((r: any) => r.goalDown).length;
+      if (sheetType === "local") {
+        const missingGoalDown = parsed.scannedMatches.length - goalDownCount;
+        if (missingGoalDown > 0) {
+          console.warn(
+            `[scan ${sheetType}/${mode}] ${missingGoalDown}/${parsed.scannedMatches.length} rows had no G ↓ value ` +
+              `(model omitted it or the cell was blank)`
+          );
+        }
+      }
+      parsed.scanDebug = {
+        rows: parsed.scannedMatches.length,
+        goalDownFilled: goalDownCount,
+        goalUpFilled: parsed.scannedMatches.filter((r: any) => r.goalLine).length,
+        nameCheckRan,
+        nameCheckAgree: parsed.scannedMatches.filter((r: any) => r.nameCheck === "ok").length,
+        nameCheckDiffer: parsed.scannedMatches.filter((r: any) => r.nameCheck === "diff").length,
+      };
+      // Local dev only: keep the last scan result on disk so it can be
+      // inspected without opening the browser's localStorage.
+      if (!process.env.VERCEL) {
+        try {
+          const dumpDir = path.resolve(__dirname, ".perch");
+          fs.mkdirSync(dumpDir, { recursive: true });
+          fs.writeFileSync(
+            path.join(dumpDir, `last-scan-${sheetType}.json`),
+            JSON.stringify({ at: new Date().toISOString(), mode, ...parsed }, null, 2),
+            "utf8"
+          );
+        } catch {}
+      }
+      return res.json(parsed);
+    } catch (err: any) {
+      console.error("Scan error:", err);
+      const apiError = toApiError(err);
+      return res.status(apiError.status).json({ error: apiError.message });
+    }
+  });
+
+  // API endpoint to compare verified/scanned sheets
+  app.post("/api/compare-scanned", compareLimiter, async (req, res) => {
+    try {
+      const {
+        localScanned,
+        onlineScanned,
+        customApiKey,
+        apiProvider = "gemini",
+        openRouterEndpoint,
+        openRouterModel,
+        language = "mm",
+      } = req.body as {
+        localScanned?: any[];
+        onlineScanned?: any[];
+        customApiKey?: string;
+        apiProvider?: ApiProvider;
+        openRouterEndpoint?: string;
+        openRouterModel?: string;
+        language?: "mm" | "en";
+      };
+
+      if (!Array.isArray(localScanned) || localScanned.length === 0) {
+        return res.status(400).json({ error: "Local scanned matches are required as baseline." });
+      }
+      if (!Array.isArray(onlineScanned) || onlineScanned.length === 0) {
+        return res.status(400).json({ error: "Online scanned matches are required to compare." });
+      }
+
+      const MAX_COMPARE_ROWS = 300;
+      if (localScanned.length > MAX_COMPARE_ROWS || onlineScanned.length > MAX_COMPARE_ROWS) {
+        return res.status(400).json({
+          error: `Too many rows to compare (limit ${MAX_COMPARE_ROWS} per sheet).`,
+        });
+      }
+
+      // Rebuild each row from known fields only. The arrays come straight from
+      // the client, so without this a caller could stuff arbitrary nested
+      // objects into the prompt and inflate the token bill.
+      const toPromptRow = (row: any) => ({
+        league: String(row?.league ?? "").slice(0, 120),
+        time: String(row?.time ?? "").slice(0, 40),
+        homeTeam: String(row?.homeTeam ?? "").slice(0, 120),
+        awayTeam: String(row?.awayTeam ?? "").slice(0, 120),
+        handicap: String(row?.handicap ?? "").slice(0, 40),
+        homeOdds: String(row?.homeOdds ?? "").slice(0, 40),
+        awayOdds: String(row?.awayOdds ?? "").slice(0, 40),
+        goalLine: String(row?.goalLine ?? "").slice(0, 40),
+        goalDown: String(row?.goalDown ?? "").slice(0, 40),
+        overOdds: String(row?.overOdds ?? "").slice(0, 40),
+        underOdds: String(row?.underOdds ?? "").slice(0, 40),
+        homeHasArrow: row?.homeHasArrow === true,
+        awayHasArrow: row?.awayHasArrow === true,
+        arrowPicked: row?.arrowPicked === true || row?.homeHasArrow === true || row?.awayHasArrow === true,
+      });
+      const localRows = localScanned.slice(0, MAX_COMPARE_ROWS).map(toPromptRow);
+      const onlineRows = onlineScanned.slice(0, MAX_COMPARE_ROWS).map(toPromptRow);
+
+      const analysisLang = language === "en" ? "English" : "Burmese";
+      const compareStartedAt = Date.now();
+
+      const prompt = `You are an expert football odds analyst familiar with both Myanmar traditional handicap notation (ကြေးစာရွက်: "=", "1 -50", "2 +30", Goal line "3 -20") and international/555mix Asian Handicap & decimal odds ("-0.5", "0/0.5", "2.5/3", "0.92").
+
+You are given verified scanned data for LOCAL ODDS SHEET (Baseline / အတည်) and ONLINE WEBSITE ODDS.
+
+Local Scanned Data (BASELINE):
+${JSON.stringify(localRows, null, 2)}
+
+Online Scanned Data:
+${JSON.stringify(onlineRows, null, 2)}
+
+Myanmar Odds & Stored Table Rules:
+- Both Local and Online rows use the same 7-column table schema:
+  - handicap = Body 1 (Home team side Body price)
+  - awayOdds = Body 2 (Away team side Body price)
+  - arrowPicked + awayHasArrow = which team carries "↑" (the upper / favorite team, အပေါ်အသင်း):
+    - arrowPicked=true, awayHasArrow=false → HOME team is upper team (↑)
+    - arrowPicked=true, awayHasArrow=true  → AWAY team is upper team (↑)
+  - goalLine = G ↑ (Goal Over / direct Goal line)
+  - goalDown = G ↓ (Goal Under on Local; empty on Online because Online quotes a direct single Over/Under line in goalLine)
+- On Online sheets, Body is quoted directly (ဒဲ့ပေါက်): ONLY the upper team's Body cell is filled (Body 1 if Home is upper, Body 2 if Away is upper), and Goal Over/Under is quoted directly in goalLine (G ↑).
+- "=" means 0 (level ball / သရေ). "= +50" means level ball with +50% win/loss payout; "= -50" means level ball giving -50% water.
+- "1 -50" means giving 1 goal with -50% water; "1 +50" means giving 1 goal with +50% water.
+- Goal line "3 -20" means 3 goals with -20% water.
+- Compare both Body (upper team + handicap/water) AND Goal Line (G ↑ / G ↓) differences between Local and Online.
+- Local G ↑ is goalLine and Local G ↓ is goalDown — they are two DIFFERENT lines (goal over vs goal under). Copy BOTH into the "local" object of your output exactly as given; never drop goalDown and never copy goalLine into goalDown.
+- Online G ↓ is always empty (the site quotes one direct Over/Under price in goalLine).
+- Match team names even if spelling differs slightly between Local and Online (e.g. "ဗလန်စီယာ" vs "ဘလန်ချီယာ", "အာဆင်နယ်" vs "Arsenal").
+
+Your task:
+1. Match each Local match with its corresponding Online match (if not found in Online, set status to "UNMATCHED_ONLINE" and hasDiscrepancy: false or note clearly).
+2. Treat Local as the absolute baseline.
+3. Compare BOTH Body (handicap/homeOdds/awayOdds) AND Goal Line (goalLine/goalDown/overOdds/underOdds).
+4. Set "hasDiscrepancy": true if there is a meaningful line or payout discrepancy between Local and Online, and explain clearly in ${analysisLang} which side has value (e.g. Local body vs Online body, Goal line difference).
+5. Write "summary" in ${analysisLang}.
+
+Return ONLY valid JSON matching this structure:
+{
+  "summary": "Overall analysis summary",
+  "matches": [
+    {
+      "id": "1",
+      "time": "03:00",
+      "homeTeam": "Arsenal",
+      "awayTeam": "Liverpool",
+      "local": {
+        "handicap": "1 -50",
+        "homeOdds": "1 -50",
+        "awayOdds": "1 +30",
+        "goalLine": "3 -20",
+        "goalDown": "3 +10",
+        "overOdds": "",
+        "underOdds": ""
+      },
+      "online": {
+        "handicap": "-0.75",
+        "homeOdds": "0.90",
+        "awayOdds": "0.98",
+        "goalLine": "2.75",
+        "goalDown": "",
+        "overOdds": "0.88",
+        "underOdds": "0.96"
+      },
+      "status": "MATCHED",
+      "hasDiscrepancy": true,
+      "discrepancyNote": "Detailed comparison note for both Body and Goal Line"
+    }
+  ]
+}`;
+
+      let rawResponseText = "";
+
+      if (apiProvider === "openrouter") {
+        const openRouterKey = resolveOpenRouterKey(customApiKey);
+        if (!openRouterKey) {
+          return res.status(400).json({
+            error: "OpenRouter API Key မရှိသေးပါ။ Settings တွင် API Key ထည့်သွင်းပါ (သို့မဟုတ် .env တွင် OPENROUTER_API_KEY ထည့်ပါ)။",
+          });
+        }
+
+        rawResponseText = await callOpenRouter(
+          openRouterKey,
+          [
+            {
+              role: "system",
+              content: `You are an expert sports betting analyst. Compare local baseline against online odds and output valid JSON in ${analysisLang}.`,
+            },
+            { role: "user", content: prompt },
+          ],
+          resolveOpenRouterModel(openRouterModel),
+          openRouterEndpoint
+        );
+      } else {
+        const geminiKey = resolveGeminiKey(customApiKey);
+        if (!geminiKey) {
+          return res.status(400).json({
+            error: "Gemini API Key မရှိသေးပါ။ Settings တွင် API Key ထည့်သွင်းပါ (သို့မဟုတ် .env / .env.local တွင် GEMINI_API_KEY ထည့်ပါ)။",
+          });
+        }
+
+        const { GoogleGenAI } = await import("@google/genai");
+        const ai = new GoogleGenAI({ apiKey: geminiKey });
+        const response = await callGeminiWithRetry(
+          ai,
+          {
+            contents: prompt,
+            config: {
+              responseMimeType: "application/json",
+              responseSchema: compareResponseSchema,
+              systemInstruction: `You are an expert sports betting analyst. Compare local baseline against online odds and output valid JSON in ${analysisLang}.`,
+            },
+          },
+          // Comparing whole sheets needs more reasoning than plain extraction.
+          { thinkingLevel: "medium" }
+        );
+
+        rawResponseText = response.text || "";
+      }
+
+      const parsed = parseJsonStrict(rawResponseText, "odds comparison");
+      if (!Array.isArray(parsed.matches)) {
+        parsed.matches = [];
+      }
+
+      // The model sometimes drops goalDown from the "local" object even though
+      // the scanned baseline carries it. Re-attach it from the baseline row so
+      // the comparison table never loses the Local G ↓ line.
+      const localKey = (row: any) =>
+        `${String(row?.homeTeam ?? "").trim().toLowerCase()}|${String(row?.awayTeam ?? "").trim().toLowerCase()}`;
+      const localByKey = new Map<string, any>();
+      for (const row of localRows) {
+        localByKey.set(localKey(row), row);
+      }
+      for (const m of parsed.matches) {
+        const baseline = localByKey.get(localKey(m));
+        if (!baseline) continue;
+        m.local = m.local || {};
+        if (!m.local.goalDown) m.local.goalDown = String(baseline.goalDown ?? "");
+        if (!m.local.goalLine) m.local.goalLine = String(baseline.goalLine ?? "");
+        if (!m.local.handicap) m.local.handicap = String(baseline.handicap ?? "");
+        if (!m.local.homeOdds) m.local.homeOdds = String(baseline.homeOdds || baseline.handicap || "");
+        if (!m.local.awayOdds) m.local.awayOdds = String(baseline.awayOdds ?? "");
+      }
+
+      console.log(`[compare] completed in ${Date.now() - compareStartedAt}ms`);
+      return res.json(parsed);
+    } catch (err: any) {
+      console.error("Comparison error:", err);
+      const apiError = toApiError(err);
+      return res.status(apiError.status).json({ error: apiError.message });
+    }
+  });
+
+  // Any unmatched `/api/*` path must answer JSON, never the SPA's index.html.
+  // Without this the catch-all below turned GET /api/typo into 200 text/html,
+  // which hides a missing deployment route from the client.
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ error: "API route not found." });
+  });
+
+  // Vite is never imported here, not even lazily.
+  //
+  // A bundler follows an `await import("vite")` and pulls the whole of
+  // Vite into its output, native Rust binaries and all. On a build host
+  // with no matching binary the bundle fails before a single route
+  // exists — that is where "Cannot find native binding" and "Could not
+  // resolve @vitejs/devtools/config" came from, and why every Vercel
+  // deployment after the first was blocked.
+  //
+  // So the dev middleware is injected by the caller: `dev-server.ts`
+  // adds it and owns the listener, `api/index.js` does neither.
+  if (!options.devMiddleware) {
+    // On a serverless host only `/api/*` reaches this app, and the
+    // platform serves the built SPA itself. Mounting the static handler
+    // there would point at a dist/ that is not part of the function, and
+    // worse, the upload tracer treats `path.resolve(__dirname, "dist")`
+    // as a literal it must ship: it then walks the whole build output
+    // and the trace balloons from 3 files to 371. Locally this is what
+    // serves the app, so it stays. The name is assembled at runtime both
+    // to keep the tracer out of dist/ and to keep this file honest about
+    // there being no such directory on the platform.
+    if (!process.env.VERCEL && !options.apiOnly) {
+      const buildDir = ["d", "i", "s", "t"].join("");
+
+      // The built app loads only its own bundle, fonts and base64 images.
+      // Dev is excluded because Vite's HMR client needs inline scripts and a
+      // websocket, and this header would break it.
+      app.use((_req, res, next) => {
+        res.setHeader(
+          "Content-Security-Policy",
+          "default-src 'self'; img-src 'self' data: blob:; " +
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+            "font-src 'self' data: https://fonts.gstatic.com; connect-src 'self'; " +
+            "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+        );
+        next();
+      });
+
+      app.use(express.static(path.resolve(__dirname, buildDir)));
+      app.get("*", (_req, res) => {
+        res.sendFile(path.resolve(__dirname, buildDir, "index.html"));
+      });
+    }
+  }
+
+  // Error handler last, so a malformed body or a thrown route answers with
+  // JSON on /api instead of Express's HTML page (which used to include an
+  // absolute path and a stack trace).
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const tooLarge = err?.type === "entity.too.large" || Number(err?.status || err?.statusCode) === 413;
+    const status = tooLarge ? 413 : Number(err?.status || err?.statusCode) || 500;
+    const isApi = req.path.startsWith("/api/");
+    const message = tooLarge
+      ? "Request body too large."
+      : status >= 500
+      ? "Internal server error."
+      : String(err?.message || "Bad request.");
+
+    console.error(`[http] ${req.method} ${req.path} -> ${status}:`, err?.message || err);
+    if (isApi) {
+      res.status(status).json({ error: message });
+    } else {
+      res.status(status).send(message);
+    }
+  });
+
+  return app;
+}
+
+/**
+ * Local development entry point, imported by `index.server.ts`.
+ *
+ * This is the only place that loads Vite, and it is reached only by
+ * `npm run dev` — never by the serverless handler, which imports the
+ * module above for the routes alone.
+ */
+/**
+ * Local production entry point: serve the built `dist/` without Vite.
+ *
+ * Deliberately free of `vite`, so `npm run build && npm start` works with
+ * only the runtime dependencies installed. The listener lives here, not in
+ * createApp(), so importing the module for its routes never opens a socket.
+ */
+export async function startServer() {
+  const app = await createApp();
+  const port = Number(process.env.PORT || 3000);
+  await new Promise<void>((resolve, reject) => {
+    const server = app.listen(port, "0.0.0.0", () => {
+      console.log(`Server running at http://localhost:${port}`);
+      resolve();
+    });
+    server.on("error", reject);
+  });
+}

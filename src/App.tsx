@@ -1,0 +1,5357 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect, useRef, useMemo } from "react";
+import {
+  RefreshCw,
+  FileText,
+  Image as ImageIcon,
+  Sparkles,
+  ShieldAlert,
+  TrendingUp,
+  Trash2,
+  ExternalLink,
+  ScanText,
+  Scale,
+  Globe,
+  Moon,
+  Sun,
+  Key,
+  ChevronRight,
+  ChevronLeft,
+  ChevronDown,
+  Trophy,
+  X,
+  History,
+  CheckCheck,
+  Plus,
+  Copy,
+  Check,
+  ZoomIn,
+  Zap,
+  Search,
+  List,
+  LayoutGrid
+} from "lucide-react";
+import { Sidebar, type AppTab } from "./components/Sidebar";
+import { GlobalSearch, type SearchHit } from "./components/GlobalSearch";
+
+interface OddsDetail {
+  handicap: string;
+  homeOdds: string;
+  awayOdds: string;
+  goalLine?: string;
+  goalDown?: string;
+  overOdds?: string;
+  underOdds?: string;
+}
+
+interface ScannedMatch {
+  league?: string;
+  time: string;
+  homeTeam: string;
+  awayTeam: string;
+  handicap: string;
+  homeOdds: string;
+  awayOdds: string;
+  goalLine?: string;
+  overOdds?: string;
+  underOdds?: string;
+  /**
+   * Which side carries the "↑" (the ပေါ်အသင်း, i.e. the upper/favorite team).
+   * `awayHasArrow: true` = Away (right), `awayHasArrow: false` = Home (left)
+   * when `arrowPicked` is true.
+   */
+  homeHasArrow?: boolean;
+  awayHasArrow?: boolean;
+  /** True when either side carries the ↑ marker (scanned or user-picked). */
+  arrowPicked?: boolean;
+  /** The sheet's right-hand progress column (G ↓). */
+  goalDown?: string;
+  /**
+   * Odds before the 5:30pm update. The source sheet strikes the old price
+   * through and writes the new one in red, so the app keeps both.
+   */
+  prevHandicap?: string;
+  prevHomeOdds?: string;
+  prevAwayOdds?: string;
+  prevGoalLine?: string;
+  prevGoalDown?: string;
+  prevOverOdds?: string;
+  prevUnderOdds?: string;
+  /**
+   * Result of the independent second read of the two team-name cells:
+   * "ok" = both reads agreed, "diff" = they disagreed (check the row),
+   * "unchecked" = the second read did not run.
+   */
+  nameCheck?: "ok" | "diff" | "unchecked";
+  /** What the second read saw, kept only when it disagreed. */
+  nameAltHome?: string;
+  nameAltAway?: string;
+}
+
+interface MatchComparison {
+  id: string;
+  time: string;
+  homeTeam: string;
+  awayTeam: string;
+  local: OddsDetail;
+  online: OddsDetail;
+  status: string;
+  hasDiscrepancy: boolean;
+  discrepancyNote: string;
+}
+
+interface ComparisonResult {
+  summary: string;
+  matches: MatchComparison[];
+}
+
+interface SavedHistoryItem {
+  id: string;
+  date: string;
+  summary: string;
+  count: number;
+  result: ComparisonResult;
+  localScanned: ScannedMatch[];
+  onlineScanned: ScannedMatch[];
+}
+
+// Only used for the OpenRouter / OpenAI-compatible provider, never for the Gemini API.
+const DEFAULT_OPENROUTER_MODEL = "google/gemini-3.8-flash";
+
+/** Fired whenever a save fails (quota full, private mode, blocked storage). */
+const STORAGE_ERROR_EVENT = "odds-storage-error";
+
+function reportStorageError(key: string, err: unknown) {
+  console.warn(`Failed to save "${key}" to browser storage:`, err);
+  try {
+    window.dispatchEvent(new CustomEvent(STORAGE_ERROR_EVENT, { detail: { key } }));
+  } catch {
+    // No window (or CustomEvent) — the console warning is enough.
+  }
+}
+
+function safeSetLocalStorage(key: string, value: string): boolean {
+  // An immediate write supersedes any still-pending debounced value for the
+  // same key, so a fresh scan result can never be overwritten by a keystroke
+  // that was queued a few hundred milliseconds earlier.
+  const pending = pendingStorageWrites.get(key);
+  if (pending) {
+    clearTimeout(pending.timer);
+    pendingStorageWrites.delete(key);
+  }
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch (err) {
+    reportStorageError(key, err);
+    return false;
+  }
+}
+
+function safeSetSessionStorage(key: string, value: string): boolean {
+  try {
+    sessionStorage.setItem(key, value);
+    return true;
+  } catch (err) {
+    reportStorageError(key, err);
+    return false;
+  }
+}
+
+function safeRemoveLocalStorage(key: string) {
+  try {
+    localStorage.removeItem(key);
+  } catch (err) {
+    reportStorageError(key, err);
+  }
+}
+
+// Typing in a table cell used to stringify and write the whole sheet on every
+// keystroke. Coalescing the writes keeps typing responsive on a phone.
+const pendingStorageWrites = new Map<
+  string,
+  { timer: ReturnType<typeof setTimeout>; value: string }
+>();
+
+function scheduleLocalStorageWrite(key: string, value: string, delayMs = 400) {
+  const existing = pendingStorageWrites.get(key);
+  if (existing) clearTimeout(existing.timer);
+  const timer = setTimeout(() => {
+    pendingStorageWrites.delete(key);
+    safeSetLocalStorage(key, value);
+  }, delayMs);
+  pendingStorageWrites.set(key, { timer, value });
+}
+
+function flushScheduledStorageWrites() {
+  for (const [key, entry] of pendingStorageWrites) {
+    clearTimeout(entry.timer);
+    safeSetLocalStorage(key, entry.value);
+  }
+  pendingStorageWrites.clear();
+}
+
+if (typeof window !== "undefined") {
+  // A pending debounce must not be lost when the tab is closed or refreshed.
+  window.addEventListener("pagehide", flushScheduledStorageWrites);
+}
+
+/**
+ * Every sheet column becomes a defined string. Fields the model skipped would
+ * otherwise be `undefined` and render as an empty cell with no "-" fallback.
+ * Printed sheets have no Over/Under columns; online screenshots do, and their
+ * values are kept so the comparison view can match on them.
+ */
+function normalizeRows(rows: any): ScannedMatch[] {
+  if (!Array.isArray(rows)) return [];
+  return rows.map((r: any) => ({
+    league: r?.league || "",
+    time: r?.time || "",
+    homeTeam: r?.homeTeam || "",
+    awayTeam: r?.awayTeam || "",
+    handicap: r?.handicap || "",
+    homeOdds: r?.homeOdds || "",
+    awayOdds: r?.awayOdds || "",
+    homeHasArrow: isSet(r?.homeHasArrow),
+    awayHasArrow: isSet(r?.awayHasArrow),
+    arrowPicked: isSet(r?.arrowPicked) || isSet(r?.homeHasArrow) || isSet(r?.awayHasArrow),
+    goalLine: r?.goalLine || "",
+    goalDown: r?.goalDown || "",
+    overOdds: r?.overOdds || "",
+    underOdds: r?.underOdds || "",
+    prevHandicap: r?.prevHandicap || "",
+    prevAwayOdds: r?.prevAwayOdds || "",
+    prevGoalLine: r?.prevGoalLine || "",
+    prevGoalDown: r?.prevGoalDown || "",
+    nameCheck: r?.nameCheck === "ok" || r?.nameCheck === "diff" ? r.nameCheck : "unchecked",
+    nameAltHome: r?.nameAltHome || "",
+    nameAltAway: r?.nameAltAway || "",
+  }));
+}
+
+/**
+ * The columns hold strings, so a flag written as the boolean `true` becomes the
+ * text "true" and survives every copy of the row. `""` / `undefined` / `false`
+ * all mean "no".
+ */
+function isSet(v: unknown): boolean {
+  return v === true || v === "true" || v === "1";
+}
+
+/**
+ * The time column stays a plain clock like the printed sheet ("6:00 PM",
+ * "12:15"), never the bulky `ပွဲချိန် : 13-12-2026 6:00 PM` line an online site
+ * prints. Any date fragment is dropped and the clock is kept as-is.
+ */
+function localTimeOnly(raw?: string): string {
+  const value = (raw || "").trim();
+  if (!value) return "";
+  // Strip a "ပွဲချိန် :" label, but never a clock such as "12:15".
+  const withoutLabel = value.replace(/^[^:\d]*:\s*/, "").trim() || value;
+  // Drop d-m-Y / Y-m-d date fragments; "12:15" is untouched (colons, not dashes).
+  const dateLike = /\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}/g;
+  const clock = withoutLabel.replace(dateLike, " ").replace(/\s+/g, " ").trim();
+  return clock || withoutLabel;
+}
+
+/**
+ * One saved team name. The sheet and the betting site spell teams slightly
+ * differently, so the user curates a canonical list once; later scans reuse it
+ * instead of guessing.
+ */
+type TeamName = {
+  /** The canonical spelling every future scan is corrected to. */
+  name: string;
+  /** Every spelling seen for this team (canonical one included). */
+  aliases: string[];
+};
+
+/**
+ * Team names belong to a league, because the same name can mean different
+ * things across competitions. `league` is the league header exactly as it is
+ * printed on the sheet ("Italy Serie A", "UEFA ယူရိုပါလိဂ်", …).
+ */
+type LeagueTeamNames = {
+  league: string;
+  /** Other spellings a scan may print for this league ("Serie A"). */
+  leagueAliases?: string[];
+  teams: TeamName[];
+};
+
+type TeamNameSuggestion = { name: string; burmese: string; aliases: string[] };
+
+function seasonLabel(startYear: number): string {
+  const nextYear = String((startYear + 1) % 100).padStart(2, "0");
+  return `${startYear}/${nextYear}`;
+}
+
+const CURRENT_SEASON_START = new Date().getFullYear();
+/**
+ * Two completed seasons stay selectable for historical rosters, then the
+ * season in progress and ten more ahead. A competition that has already
+ * published next season's clubs (or a user planning ahead) can pick it
+ * without typing a label by hand.
+ */
+const TEAM_SEASON_OPTIONS = Array.from({ length: 13 }, (_, offset) =>
+  seasonLabel(CURRENT_SEASON_START + offset - 2)
+);
+/** The season in progress is the useful default; "two years ago" is not. */
+const DEFAULT_TEAM_SEASON = seasonLabel(CURRENT_SEASON_START);
+
+/**
+ * Server-side registry state, mirrored into localStorage so a reload can draw
+ * the last known list before `/api/team-names` answers.
+ */
+type RegistryMeta = {
+  sha: string;
+  updatedAt: string;
+  source: "file" | "bundled";
+  stale: boolean;
+  warnings: string[];
+  errors: string[];
+  /** When THIS browser last received the registry (`""` = never). */
+  syncedAt: string;
+};
+
+const EMPTY_REGISTRY_META: RegistryMeta = {
+  sha: "",
+  updatedAt: "",
+  source: "file",
+  stale: false,
+  warnings: [],
+  errors: [],
+  syncedAt: "",
+};
+
+/** Old editable list; read once so existing names are not lost, then removed. */
+const TEAM_NAMES_KEY = "odds_team_names_v2";
+/** Registry snapshot from `/api/team-names`; replaces the editable v2 list. */
+const TEAM_NAMES_CACHE_KEY = "odds_team_names_cache_v3";
+/** Remembers whether the Team Names page was last left in list or grid view. */
+const TEAM_VIEW_KEY = "odds_team_view_mode";
+const SETTINGS_KEY = "odds_app_settings";
+/** HMAC-signed, one-use unlock tokens for sheet writes (`apps-script` mode). */
+const TEAM_UNLOCK_KEY = "odds_team_sheet_unlock_v1";
+/** Remembers whether approved saves ask for the secret key or an unlock token. */
+const TEAM_SAVE_MODE_KEY = "odds_team_save_mode";
+/** API keys live apart from the rest of the settings so they can default to
+ *  session-only storage instead of plaintext localStorage. */
+const SETTINGS_SECRETS_KEY = "odds_app_secrets";
+/** "1" when the desktop navigation drawer is collapsed to its icon rail. */
+const SIDEBAR_COLLAPSED_KEY = "odds_sidebar_collapsed";
+
+/**
+ * Read an API response as JSON without blowing up on a non-JSON body.
+ *
+ * A serverless platform answers a crashed or mistimed function with an
+ * HTML page — "A server error has occurred…" — and a proxy or the CDN can
+ * do the same. Calling `res.json()` on that yields the useless
+ * `Unexpected token 'A', "A server e"… is not valid JSON`, which hides the
+ * real fault. This returns null instead so the caller can fall back to a
+ * plain-text message with the status code attached.
+ */
+async function readJson(res: Response): Promise<{ data: any | null; raw: string }> {
+  const raw = await res.text();
+  if (!raw) return { data: null, raw };
+  try {
+    return { data: JSON.parse(raw), raw };
+  } catch {
+    return { data: null, raw };
+  }
+}
+
+/**
+ * Turn any scan / connection error into one readable line for the error banner.
+ * Network failures (the request never reached Google or OpenRouter) get one
+ * plain sentence — no raw Node codes, no doubled "try again", no model label.
+ */
+function friendlyErrorText(message: string): string {
+  const text = String(message || "").trim();
+  if (!text) return "";
+  // A stray "✕" prefix would double up with the banner's own icon.
+  const clean = text.replace(/^[✕✗]\s*/, "");
+  const lines = Array.from(
+    new Set(
+      clean
+        .split(/\r?\n+/)
+        .map((line) => line.replace(/\s+/g, " ").trim())
+        .filter(Boolean)
+    )
+  );
+  const body = lines.join(" ");
+
+  const isNetwork =
+    /Could not reach|fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|UND_ERR_|socket hang up|network error/i.test(
+      body
+    );
+  if (isNetwork) {
+    if (/timed out|timeout|UND_ERR_CONNECT_TIMEOUT|ETIMEDOUT/i.test(body)) {
+      return "Internet ချိတ်ဆက်မှု နှေးနေပါသည် — အင်တာနက် သို့မဟုတ် VPN ကိုစစ်ပြီး ထပ်စမ်းပါ။";
+    }
+    if (/DNS|ENOTFOUND|EAI_AGAIN|resolve/i.test(body)) {
+      return "အင်တာနက် ချိတ်ဆက်မှု မရပါ — DNS သို့မဟုတ် VPN ကိုစစ်ပြီး ထပ်စမ်းပါ။";
+    }
+    if (/refused|reset|blocked|firewall|proxy|certificate|TLS|SSL/i.test(body)) {
+      return "ချိတ်ဆက်မှုကို ပိတ်ထားပါသည် — Proxy၊ VPN သို့မဟုတ် Antivirus ကိုစစ်ပါ။";
+    }
+    return "AI ဆာဗာကို မချိတ်ဆက်နိုင်ပါ — အင်တာနက်ကိုစစ်ပြီး ထပ်စမ်းပါ။";
+  }
+  return lines.length > 1 ? lines.join(" · ") : clean;
+}
+
+/**
+ * The provider/model label under the error banner says what the user has
+ * selected, not which service failed. Showing "Gemini" for a generic network
+ * error looked like Google was the culprit — keep it only when it adds context.
+ */
+function providerLabelForError(message: string, apiProvider: string, model: string): string {
+  if (!message) return "";
+  if (/Could not reach|fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|UND_ERR_|network/i.test(message)) {
+    return "";
+  }
+  if (/OpenRouter/i.test(message)) return "";
+  if (apiProvider === "openrouter") {
+    return `OpenRouter · ${model || ""}`.trim();
+  }
+  return "Gemini";
+}
+
+/** A message worth showing the user when the body was not JSON. */
+function describeBadResponse(res: Response, raw: string): string {
+  const plain = raw
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const hint =
+    res.status === 404
+      ? "API route not found — the deployment may be missing its serverless function."
+      : res.status === 413
+      ? "The request was too large for the serverless size limit."
+      : res.status === 504
+      ? "The function timed out before the AI replied."
+      : `HTTP ${res.status} ${res.statusText}`;
+  return plain ? `${hint} — ${plain.slice(0, 200)}` : hint;
+}
+
+/**
+ * Trim + collapse inner whitespace so "လာဇီယို  " matches "လာဇီယို".
+ * NFC first: Myanmar text typed on different keyboards can store the same
+ * letters in a different code-point order (စတမ်း vs စတမ္း, ာ vs ါ), and
+ * zero-width spaces sneak in from copy/paste. Both would defeat an exact
+ * match against the saved team list.
+ */
+function normalizeTeamKey(raw?: string): string {
+  return (raw || "")
+    .normalize("NFC")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Case-insensitive key: Latin team names may differ only in capitalisation. */
+function teamKey(raw?: string): string {
+  return normalizeTeamKey(raw).toLocaleLowerCase();
+}
+
+/** League headers are matched the same forgiving way as team names. */
+function leagueKey(raw?: string): string {
+  return teamKey(raw);
+}
+
+/**
+ * Looks a scanned name up in the saved list. Only EXACT (whitespace/case
+ * insensitive) matches are corrected — near matches are shown untouched so the
+ * user decides, never the app.
+ */
+function resolveTeamName(raw: string, teams: TeamName[]): string {
+  // This is fed hand-edited values (a pasted cell, an OCR line), so anything
+  // that is not an array of objects is skipped rather than indexed blindly:
+  // "Cannot read properties of undefined (reading '<team>')" means a string.
+  const list = Array.isArray(teams) ? teams : [];
+  const key = teamKey(raw);
+  if (!key) return raw;
+  for (const team of list) {
+    if (!team || typeof team.name !== "string") continue;
+    const aliases = Array.isArray(team.aliases) ? team.aliases : [];
+    if (teamKey(team.name) === key) return team.name;
+    if (aliases.some((alias) => teamKey(String(alias)) === key)) return team.name;
+  }
+  return raw;
+}
+
+/**
+ * Normalises a registry snapshot from either the API or the localStorage
+ * cache. Anything malformed is dropped rather than guessed at, so a bad cache
+ * can never inject a half-parsed name into scan correction.
+ */
+function normalizeRegistryGroups(raw: unknown): LeagueTeamNames[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((group: any) => group && typeof group.league === "string" && group.league.trim())
+    .map((group: any) => ({
+      league: normalizeTeamKey(group.league),
+      leagueAliases: Array.isArray(group.leagueAliases)
+        ? group.leagueAliases.map((alias: any) => normalizeTeamKey(String(alias))).filter(Boolean)
+        : [],
+      teams: Array.isArray(group.teams)
+        ? group.teams
+            .filter((team: any) => team && typeof team.name === "string" && team.name.trim())
+            .map((team: any) => ({
+              name: normalizeTeamKey(team.name),
+              aliases: Array.isArray(team.aliases)
+                ? team.aliases.map((alias: any) => normalizeTeamKey(String(alias))).filter(Boolean)
+                : [],
+            }))
+        : [],
+    }))
+    .filter((group) => group.league);
+}
+
+/** Reads a cached meta object defensively — a corrupt field resets to empty. */
+function normalizeRegistryMeta(raw: unknown): RegistryMeta {
+  const meta = raw && typeof raw === "object" ? (raw as any) : {};
+  const list = (value: unknown) =>
+    Array.isArray(value) ? value.map((item) => String(item)).filter(Boolean) : [];
+  return {
+    sha: typeof meta.sha === "string" ? meta.sha : "",
+    updatedAt: typeof meta.updatedAt === "string" ? meta.updatedAt : "",
+    source: meta.source === "bundled" ? "bundled" : "file",
+    stale: Boolean(meta.stale),
+    warnings: list(meta.warnings),
+    errors: list(meta.errors),
+    syncedAt: typeof meta.syncedAt === "string" ? meta.syncedAt : "",
+  };
+}
+
+/** Local timestamp for "last synced"; an invalid saved value shows a dash. */
+function formatSyncTime(value: string): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
+}
+
+/**
+ * A scan prints either the registry's league name or one of its aliases
+ * ("Serie A" for "Italy Serie A"). Both must open the same team list.
+ */
+function leagueMatchesGroup(league: string, group: LeagueTeamNames): boolean {
+  const key = leagueKey(league);
+  if (leagueKey(group.league) === key) return true;
+  return (group.leagueAliases || []).some((alias) => leagueKey(alias) === key);
+}
+
+/**
+ * Returns the registry entry a scanned name matches, or null. The missing-team
+ * report uses this to tell "known spelling" apart from "never seen before".
+ */
+function findRegistryTeam(
+  raw: string,
+  league: string,
+  groups: LeagueTeamNames[]
+): TeamName | null {
+  const group = groups.find((candidate) => leagueMatchesGroup(league, candidate));
+  if (!group) return null;
+  const key = teamKey(raw);
+  if (!key) return null;
+  for (const team of group.teams) {
+    if (teamKey(team.name) === key) return team;
+    if (team.aliases.some((alias) => teamKey(alias) === key)) return team;
+  }
+  return null;
+}
+
+/**
+ * Resolves a team within its own league only. A name saved under another
+ * league never leaks in, and a league with no list leaves the row as scanned.
+ */
+function resolveTeamNameInLeague(raw: string, league: string, groups: LeagueTeamNames[]): string {
+  const list = Array.isArray(groups) ? groups : [];
+  const group = list.find((candidate) => candidate && leagueMatchesGroup(league, candidate));
+  if (!group) return raw;
+  return resolveTeamName(raw, group.teams);
+}
+
+/**
+ * The List ⇄ Grid switch, and what is deliberately not in it.
+ *
+ * Three approaches were tried and each was rejected: a staggered
+ * keyframe wave, a FLIP, and a View Transition. All three shared a flaw
+ * that no amount of tuning fixed — a row is 975px and a tile is 322px,
+ * so anything that interpolates between the two layouts has to invent
+ * positions for every card mid-flight, and it reads as cards crossing or
+ * scrambling rather than as one movement.
+ *
+ * So the layout now commits instantly and only the contents fade. There
+ * is no measured geometry, no animation of width or position, and
+ * therefore nothing that can be caught half-way. `fade-swap` remounts
+ * the list on each view change so the fade restarts.
+ */
+
+/**
+ * One registry team, drawn read-only. Editing happens in data/team-names.txt,
+ * then the validated JSON registry is regenerated and deployed.
+ */
+function TeamDisplay(props: {
+  team: TeamName;
+  index: number;
+  league: string;
+  isLight: boolean;
+  language: "mm" | "en";
+  view: "list" | "grid";
+  showLeague: boolean;
+}) {
+  const { team, index, isLight, view, language } = props;
+  const grid = view === "grid";
+
+  return (
+    <div
+      className={`rounded-xl border ${
+        grid ? "flex flex-col gap-2 p-3" : "flex flex-wrap items-center gap-2 px-3 py-2"
+      } ${isLight ? "border-slate-200 bg-slate-50" : "border-slate-800 bg-slate-950/60"}`}
+    >
+      <div className={`flex items-center gap-2 min-w-0 ${grid ? "" : "flex-1"}`}>
+        <span
+          className={`shrink-0 text-right text-xs font-mono ${
+            grid ? "w-5" : "w-6"
+          } ${isLight ? "text-slate-400" : "text-slate-500"}`}
+        >
+          {index + 1}
+        </span>
+        <span
+          className={`min-w-0 text-sm font-medium break-words ${
+            isLight ? "text-slate-900" : "text-slate-100"
+          }`}
+        >
+          {team.name}
+        </span>
+        {grid && props.showLeague && (
+          <span
+            className={`shrink-0 text-[10px] px-1.5 py-0.5 rounded ${
+              isLight ? "bg-slate-200 text-slate-600" : "bg-slate-800 text-slate-400"
+            }`}
+          >
+            {props.league}
+          </span>
+        )}
+      </div>
+
+      {team.aliases.length > 0 && (
+        <div className={`flex flex-wrap items-center gap-1 ${grid ? "mt-auto w-full" : ""}`}>
+          {team.aliases.map((alias) => (
+            <span
+              key={alias}
+              title={language === "mm" ? "data/team-names.txt မှ ပြင်ရန်" : "Edit data/team-names.txt"}
+              className={`text-xs px-2 py-0.5 rounded-full ${
+                isLight ? "bg-amber-100 text-amber-800" : "bg-amber-500/15 text-amber-400"
+              }`}
+            >
+              {alias}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Inline "+ alias" control used by the AI draft list.
+ *
+ * The draft is a plain array in App state, so this component only owns the
+ * one-line input that is being typed: pressing Enter or the tick commits the
+ * trimmed value upwards, and Escape closes it again. Nothing is added twice
+ * or against the team's own name — the server rejects those later, and a
+ * rejected save is a worse way to discover the mistake.
+ */
+function DraftAliasAdder(props: {
+  isLight: boolean;
+  language: "mm" | "en";
+  /** The team's own spellings; an alias identical to one of them is ignored. */
+  taken: string[];
+  onAdd: (alias: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState("");
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (open) inputRef.current?.focus();
+  }, [open]);
+
+  const commit = () => {
+    const value = normalizeTeamKey(draft);
+    setDraft("");
+    if (!value) {
+      setOpen(false);
+      return;
+    }
+    if (props.taken.some((existing) => teamKey(existing) === teamKey(value))) return;
+    props.onAdd(value);
+    // Stay open: adding “မန်ယူ” is usually followed by “ယူနိုက်တက်”.
+    inputRef.current?.focus();
+  };
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className={`inline-flex items-center gap-0.5 rounded-full border border-dashed px-2 py-0.5 text-[11px] font-medium transition ${
+          props.isLight
+            ? "border-slate-300 text-slate-500 hover:border-amber-400 hover:text-amber-700"
+            : "border-slate-700 text-slate-400 hover:border-amber-500/60 hover:text-amber-300"
+        }`}
+      >
+        <Plus className="w-3 h-3" />
+        {props.language === "mm" ? "အမည်ထည့်" : "Alias"}
+      </button>
+    );
+  }
+
+  return (
+    <span className="inline-flex items-center gap-1">
+      <input
+        ref={inputRef}
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            commit();
+          } else if (event.key === "Escape") {
+            setDraft("");
+            setOpen(false);
+          }
+        }}
+        maxLength={120}
+        placeholder={props.language === "mm" ? "မန်ယူ" : "Man Utd"}
+        aria-label={props.language === "mm" ? "အခြားအမည် ထည့်ရန်" : "Add another name"}
+        className={`w-28 rounded-full px-2 py-0.5 text-xs border outline-none focus:ring-1 focus:ring-emerald-400 ${
+          props.isLight
+            ? "bg-white border-slate-300 text-slate-900 placeholder:text-slate-400"
+            : "bg-slate-950 border-slate-700 text-slate-100 placeholder:text-slate-600"
+        }`}
+      />
+      <button
+        type="button"
+        onClick={commit}
+        aria-label={props.language === "mm" ? "အမည် ထည့်မည်" : "Add name"}
+        className={props.isLight ? "text-emerald-600 hover:text-emerald-700" : "text-emerald-400 hover:text-emerald-300"}
+      >
+        <Check className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => { setDraft(""); setOpen(false); }}
+        aria-label={props.language === "mm" ? "မထည့်တော့ပါ" : "Cancel"}
+        className={props.isLight ? "text-slate-400 hover:text-slate-600" : "text-slate-500 hover:text-slate-300"}
+      >
+        <X className="w-3.5 h-3.5" />
+      </button>
+    </span>
+  );
+}
+
+/**
+ * Static UI strings. Kept at module scope so a render never rebuilds the
+ * dictionary — `t()` used to allocate ~50 objects on every call, dozens of
+ * times per render.
+ */
+const TRANSLATIONS: { [k: string]: { mm: string; en: string } } = {
+  appName: { mm: "ဘော်လုံးပွဲ ကြေးတိုက်စစ်", en: "Football Odds Matcher" },
+  appSub: { mm: "သပ်ရပ်သော ကြေးစာရွက် ဇယားစနစ်", en: "Clean Odds Sheet System" },
+  dash: { mm: "ပင်မ", en: "Dashboard" },
+  scan: { mm: "စကန်ရလဒ်", en: "Scan Result" },
+  compare: { mm: "တိုက်စစ်ဇယား", en: "Comparison" },
+  history: { mm: "မှတ်တမ်း", en: "History" },
+  settings: { mm: "ဆက်တင်", en: "Settings" },
+
+  localTitle: { mm: "၁။ Local ကြေးစာရွက် (Baseline)", en: "1. Local Odds Sheet (Baseline)" },
+  localSub: { mm: "အဓိက အတည်ပြုမည့် မူရင်းကြေးစာရွက်", en: "Primary reference baseline sheet" },
+  localUploadPrompt: { mm: "Local ပုံ သို့မဟုတ် Screenshot တင်ရန် (Click သို့မဟုတ် Ctrl+V)", en: "Upload Local image or paste (Ctrl+V)" },
+  localTextPlaceholder: { mm: "သို့မဟုတ် Local ကြေးစာသား/မှတ်စုများ ရိုက်ထည့်ပါ...", en: "Or type local odds notes..." },
+  scanLocalBtn: { mm: "Local ကြေး သီးသန့် Scan ဖတ်မည်", en: "Scan Local Sheet Only" },
+
+  onlineTitle: { mm: "၂။ Online Website ကြေးစာရွက်", en: "2. Online Website Odds Sheet" },
+  onlineSub: { mm: "တိုက်စစ်မည့် အင်တာနက်ဝဘ်ဆိုက် SS", en: "Website screenshot to compare" },
+  onlineUploadPrompt: { mm: "Online Website SS တင်ရန် (Click သို့မဟုတ် Ctrl+V)", en: "Upload Online SS or paste (Ctrl+V)" },
+  onlineTextPlaceholder: { mm: "သို့မဟုတ် Online ကြေးစာသား/မှတ်စုများ ရိုက်ထည့်ပါ...", en: "Or type online odds notes..." },
+  scanOnlineBtn: { mm: "Online ကြေး သီးသန့် Scan ဖတ်မည်", en: "Scan Online Sheet Only" },
+
+  scanBothBtn: { mm: "စာရွက်နှစ်ခုလုံး ပူးတွဲ Scan ဖတ်မည် (Scan Both)", en: "Scan Both Sheets Simultaneously" },
+
+  // Corner badges. Both are a single line of the same type size, so neither
+  // card grows taller than the other; the header keeps clear of them.
+  localBadge: { mm: "Local Baseline (အတည်)", en: "LOCAL BASELINE" },
+  onlineBadge: { mm: "Online Website", en: "ONLINE WEBSITE" },
+
+  editMode: { mm: "Edit Mode (ပြင်ရန်)", en: "Edit Mode" },
+  viewMode: { mm: "View Mode (ကြည့်ရန်)", en: "View Mode" },
+  compareVerifiedBtn: { mm: "ဤစစ်ဆေးပြီးသား ဒေတာများကို တိုက်စစ်မည်", en: "Compare Verified Data" },
+  backToScan: { mm: "Scan ဇယားသို့ ပြန်သွားရန်", en: "Back to Scan" },
+  clearHistory: { mm: "မှတ်တမ်းအားလုံး ဖျက်မည်", en: "Clear All History" },
+  noHistory: { mm: "သိမ်းဆည်းထားသော မှတ်တမ်း မရှိသေးပါ။", en: "No saved history records." },
+  viewTable: { mm: "ဇယားကြည့်ရန်", en: "View Table" },
+
+  apiProviderLabel: { mm: "AI API Provider ရွေးချယ်ရန်", en: "Select AI API Provider" },
+  customApiKeyLabel: { mm: "Custom API Key ထည့်သွင်းရန်", en: "Custom API Key" },
+  languageLabel: { mm: "ဘာသာစကား (Language)", en: "Language" },
+  themeLabel: { mm: "အရောင်အသွေး (Theme Mode)", en: "Theme Mode" },
+  scanModeLabel: { mm: "Scan မြန်နှုန်း (Scan Speed)", en: "Scan Speed" },
+  scanModeFast: { mm: "မြန်ဆန်စွာ", en: "Fast" },
+  scanModeBalanced: { mm: "မျှတစွာ", en: "Balanced" },
+  scanModeAccurate: { mm: "တိကျစွာ", en: "Accurate" },
+  scanModeHelp: {
+    mm: "မြန်ဆန်စွာ = မော်ဒယ်သေးဖြင့် ဖတ်သည် (အမြန်ဆုံး၊ စာလုံးသေးလျှင် မှားနိုင်)။ မျှတစွာ = ပုံမှန် (အကြံပြုထားသည်)။ တိကျစွာ = ပိုစဉ်းစားစေသည် (နှေးသည်၊ ပုံမှုန်လျှင် သင့်တော်သည်)။",
+    en: "Fast = lite model, quickest (may misread tiny text). Balanced = recommended default. Accurate = more reasoning, slower, best for blurry photos.",
+  },
+  baselineSave: { mm: "မူလကြေး သိမ်းမည်", en: "Save Baseline" },
+  baselineSaved: {
+    mm: "မူလကြေးအဖြစ် သိမ်းဆည်းပြီးပါပြီ။ ယခု ပြန်စကန်ပါ။",
+    en: "Current prices saved as baseline. Now re-scan.",
+  },
+  baselineHelp: {
+    mm: "ပြန်စကန်မည့်အဆင့်တွင် ဤခလုတ်ကို နှိပ်ပြီးမှ ပြန်စကန်ပါ။ ကြေးပြောင်းသွားလျှင် မူလကြေးကို ခြစ်ပြပြီး အသစ်ကို အနီဖြင့် ပြပါမည်။",
+    en: "Press before re-scanning. Changed prices then show the old price struck through and the new one in red.",
+  },
+  clearChanges: { mm: "အပြောင်းအလဲ ရှင်းမည်", en: "Clear Changes" },
+  changedRows: { mm: "ကြေးပြောင်းသည့် ပွဲစဉ်", en: "changed fixtures" },
+  noChange: { mm: "မပြောင်းလဲပါ", en: "No changes" },
+};
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<AppTab>("dashboard");
+  const [scanSubTab, setScanSubTab] = useState<"local" | "online">("local");
+  const [isEditMode, setIsEditMode] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState("");
+
+  /** Desktop rail toggle; mobile keeps the full drawer. */
+  const toggleSidebar = () => {
+    const next = !sidebarCollapsed;
+    setSidebarCollapsed(next);
+    safeSetLocalStorage(SIDEBAR_COLLAPSED_KEY, next ? "1" : "0");
+  };
+  const [showReferenceImage, setShowReferenceImage] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
+
+  // Settings state (saved). Each provider keeps its own key so switching
+  // between Gemini and OpenRouter never overwrites the other key.
+  const [apiProvider, setApiProvider] = useState<"gemini" | "openrouter">("gemini");
+  const [geminiApiKey, setGeminiApiKey] = useState("");
+  const [openRouterApiKey, setOpenRouterApiKey] = useState("");
+  const [openRouterEndpoint, setOpenRouterEndpoint] = useState("https://openrouter.ai/api/v1/chat/completions");
+  const [openRouterModel, setOpenRouterModel] = useState(DEFAULT_OPENROUTER_MODEL);
+  /** Keys stay in sessionStorage by default; persisting them on disk is an
+   *  explicit opt-in because any script on the page can read localStorage. */
+  const [rememberApiKey, setRememberApiKey] = useState(false);
+  const [language, setLanguage] = useState<"mm" | "en">("mm");
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  // Scan speed preset: "fast" leads with the lite models, "balanced" is the
+  // default mix, "accurate" spends thinking tokens on hard-to-read photos.
+  const [scanMode, setScanMode] = useState<"fast" | "balanced" | "accurate">("balanced");
+
+  // Settings draft state (for OK / Cancel editing in Settings tab)
+  const [draftApiProvider, setDraftApiProvider] = useState<"gemini" | "openrouter">("gemini");
+  const [draftGeminiApiKey, setDraftGeminiApiKey] = useState("");
+  const [draftOpenRouterApiKey, setDraftOpenRouterApiKey] = useState("");
+  const [draftOpenRouterEndpoint, setDraftOpenRouterEndpoint] = useState("https://openrouter.ai/api/v1/chat/completions");
+  const [draftOpenRouterModel, setDraftOpenRouterModel] = useState(DEFAULT_OPENROUTER_MODEL);
+  const [draftRememberApiKey, setDraftRememberApiKey] = useState(false);
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [settingsSavedMsg, setSettingsSavedMsg] = useState<string | null>(null);
+  /** One timer for the saved-chip, so a second save cannot be cleared early by
+   *  the first save's timeout. */
+  const settingsSavedTimer = useRef<number | null>(null);
+  const showSettingsSaved = (message: string) => {
+    if (settingsSavedTimer.current !== null) {
+      window.clearTimeout(settingsSavedTimer.current);
+    }
+    setSettingsSavedMsg(message);
+    settingsSavedTimer.current = window.setTimeout(() => {
+      setSettingsSavedMsg(null);
+      settingsSavedTimer.current = null;
+    }, 2500);
+  };
+  const [testLoading, setTestLoading] = useState(false);
+  const [openRouterModels, setOpenRouterModels] = useState<{ id: string; name: string; vision: boolean }[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  /** The loaded list stays in memory after a save, but the picker collapses so
+   *  the green "saved" message is visible and the edit feels finished. */
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelSearch, setModelSearch] = useState("");
+  const filteredOpenRouterModels = useMemo(() => {
+    const q = modelSearch.trim().toLowerCase();
+    return q
+      ? openRouterModels.filter((m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q))
+      : openRouterModels;
+  }, [openRouterModels, modelSearch]);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const customApiKey = apiProvider === "openrouter" ? openRouterApiKey : geminiApiKey;
+  const draftApiKey = draftApiProvider === "openrouter" ? draftOpenRouterApiKey : draftGeminiApiKey;
+  const setDraftApiKey = (value: string) => {
+    if (draftApiProvider === "openrouter") {
+      setDraftOpenRouterApiKey(value);
+    } else {
+      setDraftGeminiApiKey(value);
+    }
+  };
+
+  // Input state (images kept in memory only so localStorage never overflows)
+  const [localImage, setLocalImage] = useState<string | null>(null);
+  const [onlineImage, setOnlineImage] = useState<string | null>(null);
+  const [localText, setLocalText] = useState("");
+  const [onlineText, setOnlineText] = useState("");
+
+  // Editable Scanned Data State
+  const [localScanned, setLocalScanned] = useState<ScannedMatch[]>([]);
+  const [onlineScanned, setOnlineScanned] = useState<ScannedMatch[]>([]);
+
+  const [loadingLocal, setLoadingLocal] = useState(false);
+  const [loadingOnline, setLoadingOnline] = useState(false);
+  const [loadingBoth, setLoadingBoth] = useState(false);
+  const [compareLoading, setCompareLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [result, setResult] = useState<ComparisonResult | null>(null);
+  const [comparisonFilter, setComparisonFilter] = useState<"all" | "discrepancy" | "matched">("all");
+  const [history, setHistory] = useState<SavedHistoryItem[]>([]);
+  /** Curated team spellings, grouped per league. Reused by every scan. */
+  const [leagueTeams, setLeagueTeams] = useState<LeagueTeamNames[]>([]);
+  /** Mirror of `leagueTeams` for handlers that must compute the next list
+   *  outside a state updater (updaters must stay pure). */
+  const leagueTeamsRef = useRef<LeagueTeamNames[]>([]);
+  useEffect(() => {
+    leagueTeamsRef.current = leagueTeams;
+  }, [leagueTeams]);
+  const [registryMeta, setRegistryMeta] = useState<RegistryMeta>(EMPTY_REGISTRY_META);
+  const [registryLoading, setRegistryLoading] = useState(false);
+  const [registryError, setRegistryError] = useState<string | null>(null);
+  const [copiedMissing, setCopiedMissing] = useState(false);
+  const [teamListLeague, setTeamListLeague] = useState("");
+  const [teamSuggestionsLeague, setTeamSuggestionsLeague] = useState("");
+  const [teamListSeason, setTeamListSeason] = useState(DEFAULT_TEAM_SEASON);
+  const [teamSeasonMenuOpen, setTeamSeasonMenuOpen] = useState(false);
+  const [teamSuggestionsSeason, setTeamSuggestionsSeason] = useState("");
+  const [teamSuggestions, setTeamSuggestions] = useState<TeamNameSuggestion[]>([]);
+  const [teamGenerationLoading, setTeamGenerationLoading] = useState(false);
+  const [teamGenerationError, setTeamGenerationError] = useState<string | null>(null);
+  const [teamProviderInfo, setTeamProviderInfo] = useState<{ defaultProvider: "gemini" | "openrouter"; serverOpenRouterConfigured: boolean } | null>(null);
+  const [teamSaveDialogOpen, setTeamSaveDialogOpen] = useState(false);
+  /**
+   * How an approved save identifies itself:
+   *  - "auto": the browser has nothing to supply. The server writes with its
+   *            own token (TEAM_SHEETS_WRITE_TOKEN="auto", or a literal token it
+   *            holds), so the dialog only asks for a confirmation. The site is
+   *            already behind a login; a second password is just noise.
+   *  - "key":  type the private TEAM_SHEETS_WRITE_TOKEN (shared secret).
+   *  - "open": this browser remembers an unlock token that Apps Script issued
+   *            once; the route redeems it instead of the secret.
+   * The server reported mode decides; localStorage only remembers the choice.
+   */
+  const [teamSaveMode, setTeamSaveMode] = useState<"auto" | "key" | "open" | null>(null);
+  // Until the server answers, assume it writes for us: showing a key prompt
+  // for a moment and then hiding it is worse than showing it late.
+  const effectiveTeamSaveMode = teamSaveMode ?? "auto";
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch("/api/sheet-status", { headers: { Accept: "application/json" }, cache: "no-store" });
+        const data: any = await res.json();
+        if (cancelled || !res.ok || data?.ok !== true) return;
+        const serverMode = data.saveMode === "key" || data.saveMode === "open" ? data.saveMode : "auto";
+        let stored: string | null = null;
+        try {
+          stored = localStorage.getItem(TEAM_SAVE_MODE_KEY);
+        } catch {
+          stored = null;
+        }
+        // "auto" from the server is final. Otherwise let the user pick between
+        // typing the key and redeeming an unlock, but never re-ask for a token
+        // the server already proved it holds.
+        setTeamSaveMode(serverMode === "auto" ? "auto" : stored === "open" || stored === "key" ? stored : "key");
+      } catch {
+        setTeamSaveMode((current) => current ?? "key");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const [teamUnlockToken, setTeamUnlockToken] = useState("");
+  const [teamSaveToken, setTeamSaveToken] = useState("");
+  const [teamSaveLoading, setTeamSaveLoading] = useState(false);
+  const [teamSaveError, setTeamSaveError] = useState<string | null>(null);
+  const [teamSaveMessage, setTeamSaveMessage] = useState<string | null>(null);
+  const [teamSaveFocused, setTeamSaveFocused] = useState(false);
+  const teamSaveFocusedRef = useRef(false);
+  // An unlock issued earlier keeps approved saves working from this browser.
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem(TEAM_UNLOCK_KEY);
+      if (stored) setTeamUnlockToken(stored);
+    } catch {}
+  }, []);
+  /** Which league section is open; "" = collapsed list of leagues. */
+  const [activeTeamLeague, setActiveTeamLeague] = useState<string>("");
+  /** How the team list is drawn: a single column of rows, or a tile grid.
+   *  Restored from the last session, so a refresh does not undo the choice. */
+  const [teamViewMode, setTeamViewMode] = useState<"list" | "grid">(() => {
+    try {
+      const saved = localStorage.getItem(TEAM_VIEW_KEY);
+      return saved === "grid" ? "grid" : "list";
+    } catch {
+      return "list";
+    }
+  });
+  /** Switches and remembers the view, so a refresh reopens the same way. */
+  const changeTeamView = (mode: "list" | "grid") => {
+    setTeamViewMode(mode);
+    try {
+      localStorage.setItem(TEAM_VIEW_KEY, mode);
+    } catch {}
+  };
+  /** Free-text filter across every league, so a name can be found without
+   *  opening each league in turn once the list grows past a few hundred. */
+  const [teamSearch, setTeamSearch] = useState("");
+  const [localProgress, setLocalProgress] = useState(0);
+  const [onlineProgress, setOnlineProgress] = useState(0);
+  const [bothProgress, setBothProgress] = useState(0);
+  // Real elapsed time so a long scan looks like progress, not a hang.
+  const [scanElapsed, setScanElapsed] = useState(0);
+  const anyScanRunning = loadingLocal || loadingOnline || loadingBoth || compareLoading;
+
+  useEffect(() => {
+    if (!anyScanRunning) {
+      setScanElapsed(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setScanElapsed(0);
+    const interval = setInterval(() => setScanElapsed(Math.floor((Date.now() - startedAt) / 1000)), 500);
+    return () => clearInterval(interval);
+  }, [anyScanRunning]);
+
+  useEffect(() => {
+    let interval: ReturnType<typeof setInterval> | undefined;
+    if (loadingLocal) {
+      setLocalProgress(15);
+      interval = setInterval(() => {
+        setLocalProgress((prev) => (prev >= 95 ? 95 : prev + 12));
+      }, 200);
+    } else {
+      setLocalProgress(100);
+      const timer = setTimeout(() => setLocalProgress(0), 300);
+      return () => clearTimeout(timer);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [loadingLocal]);
+
+  useEffect(() => {
+    let interval: ReturnType<typeof setInterval> | undefined;
+    if (loadingOnline) {
+      setOnlineProgress(15);
+      interval = setInterval(() => {
+        setOnlineProgress((prev) => (prev >= 95 ? 95 : prev + 12));
+      }, 200);
+    } else {
+      setOnlineProgress(100);
+      const timer = setTimeout(() => setOnlineProgress(0), 300);
+      return () => clearTimeout(timer);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [loadingOnline]);
+
+  useEffect(() => {
+    let interval: ReturnType<typeof setInterval> | undefined;
+    if (loadingBoth) {
+      setBothProgress(15);
+      interval = setInterval(() => {
+        setBothProgress((prev) => (prev >= 95 ? 95 : prev + 10));
+      }, 250);
+    } else {
+      setBothProgress(100);
+      const timer = setTimeout(() => setBothProgress(0), 300);
+      return () => clearTimeout(timer);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [loadingBoth]);
+
+  useEffect(() => {
+    // Clean up legacy oversized base64 image keys if present
+    safeRemoveLocalStorage("odds_local_image");
+    safeRemoveLocalStorage("odds_online_image");
+
+    try {
+      if (localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1") setSidebarCollapsed(true);
+    } catch {}
+
+    const savedSettings = localStorage.getItem(SETTINGS_KEY);
+    let parsedSettings: any = {};
+    if (savedSettings) {
+      try {
+        parsedSettings = JSON.parse(savedSettings) || {};
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    const remember = parsedSettings.rememberApiKey === true;
+    setRememberApiKey(remember);
+    setDraftRememberApiKey(remember);
+
+    // Read keys from the store that matches the "remember" choice. Older
+    // builds wrote them into the settings blob itself; those are migrated to
+    // the split store and stripped from localStorage below.
+    let savedSecrets: any = {};
+    try {
+      const rawSecrets = remember
+        ? localStorage.getItem(SETTINGS_SECRETS_KEY)
+        : sessionStorage.getItem(SETTINGS_SECRETS_KEY);
+      if (rawSecrets) savedSecrets = JSON.parse(rawSecrets);
+    } catch (e) {
+      console.error(e);
+    }
+
+    // Migrate the old single-key format to the per-provider keys.
+    const legacyKey = typeof parsedSettings.customApiKey === "string" ? parsedSettings.customApiKey : "";
+    const savedGeminiKey =
+      typeof savedSecrets.geminiApiKey === "string"
+        ? savedSecrets.geminiApiKey
+        : typeof parsedSettings.geminiApiKey === "string"
+        ? parsedSettings.geminiApiKey
+        : legacyKey;
+    const savedOpenRouterKey =
+      typeof savedSecrets.openRouterApiKey === "string"
+        ? savedSecrets.openRouterApiKey
+        : typeof parsedSettings.openRouterApiKey === "string"
+        ? parsedSettings.openRouterApiKey
+        : legacyKey;
+
+    if (parsedSettings.apiProvider) {
+      setApiProvider(parsedSettings.apiProvider);
+      setDraftApiProvider(parsedSettings.apiProvider);
+    }
+    setGeminiApiKey(savedGeminiKey);
+    setDraftGeminiApiKey(savedGeminiKey);
+    setOpenRouterApiKey(savedOpenRouterKey);
+    setDraftOpenRouterApiKey(savedOpenRouterKey);
+    if (parsedSettings.openRouterEndpoint) {
+      setOpenRouterEndpoint(parsedSettings.openRouterEndpoint);
+      setDraftOpenRouterEndpoint(parsedSettings.openRouterEndpoint);
+    }
+    if (parsedSettings.openRouterModel) {
+      setOpenRouterModel(parsedSettings.openRouterModel);
+      setDraftOpenRouterModel(parsedSettings.openRouterModel);
+    }
+    if (parsedSettings.language) setLanguage(parsedSettings.language);
+    if (parsedSettings.theme) setTheme(parsedSettings.theme);
+    if (parsedSettings.scanMode) setScanMode(parsedSettings.scanMode);
+
+    if (savedGeminiKey || savedOpenRouterKey) {
+      const secretPayload = JSON.stringify({ geminiApiKey: savedGeminiKey, openRouterApiKey: savedOpenRouterKey });
+      if (remember) safeSetLocalStorage(SETTINGS_SECRETS_KEY, secretPayload);
+      else safeSetSessionStorage(SETTINGS_SECRETS_KEY, secretPayload);
+    }
+    if (parsedSettings.geminiApiKey || parsedSettings.openRouterApiKey || parsedSettings.customApiKey) {
+      const { geminiApiKey: _gemini, openRouterApiKey: _openRouter, customApiKey: _legacy, ...rest } = parsedSettings;
+      safeSetLocalStorage(SETTINGS_KEY, JSON.stringify(rest));
+    }
+
+    const savedHistory = localStorage.getItem("odds_saved_history_tables_v3");
+    if (savedHistory) {
+      try {
+        setHistory(JSON.parse(savedHistory));
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    // Registry: draw the last synced copy immediately, then let the sync effect
+    // below replace it. The old editable list is read once so names collected
+    // before this change are not lost, and it is moved into the new cache
+    // before being deleted — an offline reload must still have the names.
+    let cachedGroups: LeagueTeamNames[] = [];
+    try {
+      const rawCache = localStorage.getItem(TEAM_NAMES_CACHE_KEY);
+      if (rawCache) {
+        const parsed = JSON.parse(rawCache);
+        cachedGroups = normalizeRegistryGroups(parsed?.leagues);
+        setRegistryMeta(normalizeRegistryMeta(parsed?.meta));
+      } else {
+        const legacy = localStorage.getItem(TEAM_NAMES_KEY);
+        if (legacy) {
+          cachedGroups = normalizeRegistryGroups(JSON.parse(legacy));
+          if (cachedGroups.length) {
+            safeSetLocalStorage(
+              TEAM_NAMES_CACHE_KEY,
+              JSON.stringify({ meta: EMPTY_REGISTRY_META, leagues: cachedGroups })
+            );
+          }
+          safeRemoveLocalStorage(TEAM_NAMES_KEY);
+          if (cachedGroups.length) {
+            setToastMsg(
+              language === "mm"
+                ? "အသင်းနာမည်စာရင်းအဟောင်းကို ပြန်ရရှိပါပြီ။ data/team-names.txt ထဲ ကူးထည့်ပြီး npm run teams:compile လုပ်ပါ။"
+                : "Imported the old local team list. Copy it into data/team-names.txt, then rebuild and deploy."
+            );
+            setTimeout(() => setToastMsg(null), 4200);
+          }
+        }
+      }
+    } catch {
+      // A corrupt cache is ignored; the sync below replaces it.
+    }
+    if (cachedGroups.length) {
+      leagueTeamsRef.current = cachedGroups;
+      setLeagueTeams(cachedGroups);
+    }
+    const savedLocalScanned = localStorage.getItem("odds_local_scanned");
+    if (savedLocalScanned) {
+      try {
+        setLocalScanned(normalizeRows(JSON.parse(savedLocalScanned)));
+      } catch {}
+    }
+    const savedOnlineScanned = localStorage.getItem("odds_online_scanned");
+    if (savedOnlineScanned) {
+      try {
+        setOnlineScanned(normalizeRows(JSON.parse(savedOnlineScanned)));
+      } catch {}
+    }
+    const savedLocalText = localStorage.getItem("odds_local_text");
+    if (savedLocalText) setLocalText(savedLocalText);
+    const savedOnlineText = localStorage.getItem("odds_online_text");
+    if (savedOnlineText) setOnlineText(savedOnlineText);
+  }, []);
+
+  // A failed write used to be swallowed, so the UI could claim "saved" while
+  // nothing was stored. Surface it instead.
+  useEffect(() => {
+    const onStorageError = () => {
+      setToastMsg(
+        language === "mm"
+          ? "ဘရောက်ဇာ သိမ်းဆည်းနေရာ ပြည့်နေသဖြင့် ဒေတာ မသိမ်းနိုင်ပါ။"
+          : "Browser storage is full — the change was not saved."
+      );
+      window.setTimeout(() => setToastMsg(null), 3200);
+    };
+    window.addEventListener(STORAGE_ERROR_EVENT, onStorageError);
+    return () => window.removeEventListener(STORAGE_ERROR_EVENT, onStorageError);
+  }, [language]);
+
+  const saveSettings = (
+    newSettings: Partial<{
+      apiProvider: "gemini" | "openrouter";
+      geminiApiKey: string;
+      openRouterApiKey: string;
+      openRouterEndpoint: string;
+      openRouterModel: string;
+      language: "mm" | "en";
+      theme: "dark" | "light";
+      scanMode: "fast" | "balanced" | "accurate";
+      rememberApiKey: boolean;
+    }>
+  ) => {
+    const updated = {
+      apiProvider,
+      geminiApiKey,
+      openRouterApiKey,
+      openRouterEndpoint,
+      openRouterModel,
+      language,
+      theme,
+      scanMode,
+      rememberApiKey,
+      ...newSettings,
+    };
+    if (newSettings.apiProvider !== undefined) setApiProvider(newSettings.apiProvider);
+    if (newSettings.geminiApiKey !== undefined) setGeminiApiKey(newSettings.geminiApiKey);
+    if (newSettings.openRouterApiKey !== undefined) setOpenRouterApiKey(newSettings.openRouterApiKey);
+    if (newSettings.openRouterEndpoint !== undefined) setOpenRouterEndpoint(newSettings.openRouterEndpoint);
+    if (newSettings.openRouterModel !== undefined) setOpenRouterModel(newSettings.openRouterModel);
+    if (newSettings.language !== undefined) setLanguage(newSettings.language);
+    if (newSettings.theme !== undefined) setTheme(newSettings.theme);
+    if (newSettings.scanMode !== undefined) setScanMode(newSettings.scanMode);
+    if (newSettings.rememberApiKey !== undefined) setRememberApiKey(newSettings.rememberApiKey);
+
+    // Non-secret settings go to localStorage; keys go to sessionStorage unless
+    // the user explicitly asked to remember them on this device.
+    const { geminiApiKey: gemini, openRouterApiKey: openRouter, ...publicSettings } = updated;
+    safeSetLocalStorage(SETTINGS_KEY, JSON.stringify(publicSettings));
+    const secretPayload = JSON.stringify({ geminiApiKey: gemini, openRouterApiKey: openRouter });
+    if (updated.rememberApiKey) {
+      safeSetLocalStorage(SETTINGS_SECRETS_KEY, secretPayload);
+      try {
+        sessionStorage.removeItem(SETTINGS_SECRETS_KEY);
+      } catch {}
+    } else {
+      safeSetSessionStorage(SETTINGS_SECRETS_KEY, secretPayload);
+      safeRemoveLocalStorage(SETTINGS_SECRETS_KEY);
+    }
+  };
+
+  const hasUnsavedApiChanges =
+    draftApiProvider !== apiProvider ||
+    draftGeminiApiKey !== geminiApiKey ||
+    draftOpenRouterApiKey !== openRouterApiKey ||
+    draftRememberApiKey !== rememberApiKey ||
+    (draftApiProvider === "openrouter" &&
+      (draftOpenRouterEndpoint !== openRouterEndpoint || draftOpenRouterModel !== openRouterModel));
+
+  const handleSaveApiSettings = (selectedModel?: string) => {
+    const cleanedEndpoint =
+      draftOpenRouterEndpoint.trim() || "https://openrouter.ai/api/v1/chat/completions";
+    const cleanedModel = (selectedModel ?? draftOpenRouterModel).trim() || DEFAULT_OPENROUTER_MODEL;
+    setDraftOpenRouterEndpoint(cleanedEndpoint);
+    setDraftOpenRouterModel(cleanedModel);
+    saveSettings({
+      apiProvider: draftApiProvider,
+      geminiApiKey: draftGeminiApiKey.trim(),
+      openRouterApiKey: draftOpenRouterApiKey.trim(),
+      openRouterEndpoint: cleanedEndpoint,
+      openRouterModel: cleanedModel,
+      rememberApiKey: draftRememberApiKey,
+    });
+    setDraftGeminiApiKey(draftGeminiApiKey.trim());
+    setDraftOpenRouterApiKey(draftOpenRouterApiKey.trim());
+    // Close the picker so OK / Enter visibly finishes the edit instead of
+    // leaving the list open with the saved message somewhere below it.
+    setModelPickerOpen(false);
+    setModelSearch("");
+    showSettingsSaved(
+      language === "mm" ? "API ဆက်တင်ကို သိမ်းဆည်းပြီးပါပြီ။" : "API settings saved."
+    );
+  };
+
+  const handleCancelApiSettings = () => {
+    setDraftApiProvider(apiProvider);
+    setDraftGeminiApiKey(geminiApiKey);
+    setDraftOpenRouterApiKey(openRouterApiKey);
+    setDraftOpenRouterEndpoint(openRouterEndpoint);
+    setDraftOpenRouterModel(openRouterModel);
+    setDraftRememberApiKey(rememberApiKey);
+    setTestResult(null);
+    setModelPickerOpen(false);
+    setModelSearch("");
+    showSettingsSaved(
+      language === "mm" ? "ပြင်ဆင်မှုကို ပယ်ဖျက်ပြီး မူလအတိုင်း ပြန်ထားပါပြီ။" : "Changes reverted."
+    );
+  };
+
+  const handleLoadOpenRouterModels = async () => {
+    setModelsLoading(true);
+    setTestResult(null);
+    try {
+      const response = await fetch("/api/list-models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          customApiKey: draftApiKey.trim(),
+          openRouterEndpoint: draftOpenRouterEndpoint,
+        }),
+      });
+      const { data, raw } = await readJson(response);
+      if (!data) throw new Error(describeBadResponse(response, raw));
+      if (!response.ok) throw new Error(data.error || "Model list ဖတ်မရပါ။");
+      const models = Array.isArray(data.models) ? data.models : [];
+      setOpenRouterModels(models);
+      setModelPickerOpen(models.length > 0);
+    } catch (err: any) {
+      setOpenRouterModels([]);
+      setModelPickerOpen(false);
+      setTestResult({ ok: false, message: err.message || "Model list ဖတ်မရပါ။" });
+    } finally {
+      setModelsLoading(false);
+    }
+  };
+
+  const handleTestConnection = async () => {
+    setTestLoading(true);
+    setTestResult(null);
+    try {
+      const response = await fetch("/api/test-connection", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          apiProvider: draftApiProvider,
+          customApiKey: draftApiKey.trim(),
+          openRouterEndpoint: draftOpenRouterEndpoint,
+          openRouterModel: draftOpenRouterModel,
+        }),
+      });
+      const { data, raw } = await readJson(response);
+      if (!data) throw new Error(describeBadResponse(response, raw));
+      if (!response.ok) throw new Error(data.error || "Connection test failed.");
+      setTestResult({ ok: true, message: data.message || "Connection successful." });
+    } catch (err: any) {
+      setTestResult({ ok: false, message: err.message || "Connection test failed." });
+    } finally {
+      setTestLoading(false);
+    }
+  };
+
+  const t = (key: string) =>
+    TRANSLATIONS[key] ? TRANSLATIONS[key][language] || TRANSLATIONS[key].en : key;
+
+  // Phone screenshots are often 3000px+ wide and several MB. Sending them raw
+  // costs upload time and Gemini tiles them into thousands of image tokens.
+  // Odds sheets are dense: the narrow "G ↓" column and the tiny team names get
+  // unreadable below ~3000px, so keep more resolution than a plain photo needs.
+  const MAX_SCAN_IMAGE_SIDE = 3072;
+  // A tall portrait sheet must not be shrunk until its width falls apart: the
+  // far-left G ↑ and far-right G ↓ numbers are the first thing to go. Keep at
+  // least this much width even if that makes the image taller than the cap.
+  const MIN_SCAN_IMAGE_WIDTH = 1600;
+  // Vercel's serverless request body limit is 4.5 MB, and the image travels as
+  // base64 inside JSON (+33%). Keep the encoded payload comfortably below it.
+  const MAX_SCAN_IMAGE_BYTES = 3_200_000;
+
+  const optimizeScanImage = (file: File): Promise<string> =>
+    new Promise((resolve) => {
+      const fallbackToOriginal = () => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(reader.result as string);
+        reader.readAsDataURL(file);
+      };
+
+      if (!file.type.startsWith("image/")) {
+        fallbackToOriginal();
+        return;
+      }
+
+      const objectUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const w = img.naturalWidth;
+        const h = img.naturalHeight;
+        const longestSide = Math.max(w, h);
+        const needsResize = longestSide > MAX_SCAN_IMAGE_SIDE;
+        const needsReencode = needsResize || file.size > 1_500_000;
+        if (!needsReencode) {
+          URL.revokeObjectURL(objectUrl);
+          fallbackToOriginal();
+          return;
+        }
+        let scale = needsResize ? MAX_SCAN_IMAGE_SIDE / longestSide : 1;
+        // Never let a tall sheet narrow below the readable width.
+        if (w * scale < MIN_SCAN_IMAGE_WIDTH) {
+          scale = Math.min(1, MIN_SCAN_IMAGE_WIDTH / w);
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(w * scale);
+        canvas.height = Math.round(h * scale);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          fallbackToOriginal();
+          return;
+        }
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(objectUrl);
+        // toDataURL encodes synchronously on the main thread (100–200ms of
+        // frozen UI for a 3072px sheet). toBlob encodes off-thread, and the
+        // FileReader turns the blob into the data URL the API expects.
+        void (async () => {
+          try {
+            const encode = (quality: number) =>
+              new Promise<string>((res, rej) => {
+                canvas.toBlob(
+                  (blob) => {
+                    if (!blob) {
+                      rej(new Error("Image encoding failed"));
+                      return;
+                    }
+                    const reader = new FileReader();
+                    reader.onloadend = () => res(String(reader.result || ""));
+                    reader.onerror = () => rej(reader.error || new Error("Image read failed"));
+                    reader.readAsDataURL(blob);
+                  },
+                  "image/jpeg",
+                  quality
+                );
+              });
+
+            let dataUrl = await encode(0.85);
+            if (dataUrl.length > MAX_SCAN_IMAGE_BYTES) {
+              dataUrl = await encode(0.72);
+            }
+            if (!dataUrl) throw new Error("Empty image");
+            resolve(dataUrl);
+          } catch {
+            fallbackToOriginal();
+          }
+        })();
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        fallbackToOriginal();
+      };
+      img.src = objectUrl;
+    });
+
+  const applyScanImage = async (file: File, type: "local" | "online") => {
+    const dataUrl = await optimizeScanImage(file);
+    if (type === "local") {
+      setLocalImage(dataUrl);
+    } else {
+      setOnlineImage(dataUrl);
+    }
+  };
+
+  const readFileAsDataUrl = (file: File, type: "local" | "online") => {
+    void applyScanImage(file, type);
+  };
+
+  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>, type: "local" | "online") => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    readFileAsDataUrl(file, type);
+    e.target.value = "";
+  };
+
+  const handleImagePaste = (e: React.ClipboardEvent, type: "local" | "online") => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type.startsWith("image/")) {
+        const file = items[i].getAsFile();
+        if (file) {
+          e.preventDefault();
+          readFileAsDataUrl(file, type);
+          break;
+        }
+      }
+    }
+  };
+
+  const executeScan = async (image: string | null, text: string, type: "local" | "online") => {
+    const response = await fetch("/api/scan-sheet", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        image,
+        text,
+        type,
+        customApiKey,
+        apiProvider,
+        openRouterEndpoint,
+        openRouterModel,
+        scanMode,
+      }),
+    });
+    const { data, raw } = await readJson(response);
+    if (!data) throw new Error(describeBadResponse(response, raw));
+    if (!response.ok) throw new Error(data.error || `Failed to scan ${type} sheet`);
+    if (data.scanDebug) {
+      console.info(`[scan ${type}] rows=${data.scanDebug.rows} G↑=${data.scanDebug.goalUpFilled} G↓=${data.scanDebug.goalDownFilled}`);
+      if (data.scanDebug.nameCheckRan) {
+        console.info(
+          `[scan ${type}] name check: ${data.scanDebug.nameCheckAgree} agree, ${data.scanDebug.nameCheckDiffer} differ`
+        );
+      }
+      if (type === "local" && data.scanDebug.rows > 0 && data.scanDebug.goalDownFilled === 0) {
+        console.warn(`[scan ${type}] the model returned no G ↓ values at all — check the sheet or retry the scan.`);
+      }
+    }
+    // Every scan runs through the saved team names, so a spelling the user has
+    // already corrected is never re-introduced by the model.
+    return applySavedTeamNames(normalizeRows(data.scannedMatches));
+  };
+
+  const handleScanLocal = async () => {
+    if (!localImage && !localText.trim()) {
+      setError(
+        language === "mm"
+          ? "ကျေးဇူးပြု၍ Local ကြေးစာရွက် (ပုံ သို့မဟုတ် စာသား) ထည့်သွင်းပါ။"
+          : "Please provide Local odds sheet."
+      );
+      return;
+    }
+    setLoadingLocal(true);
+    setError(null);
+    try {
+      const matches = await executeScan(localImage, localText, "local");
+      setLocalScanned(matches);
+      safeSetLocalStorage("odds_local_scanned", JSON.stringify(matches));
+      if (localText) safeSetLocalStorage("odds_local_text", localText);
+      setScanSubTab("local");
+      setActiveTab("scan");
+    } catch (err: any) {
+      setError(err.message || "Local Scan error");
+    } finally {
+      setLoadingLocal(false);
+    }
+  };
+
+  const handleScanOnline = async () => {
+    if (!onlineImage && !onlineText.trim()) {
+      setError(
+        language === "mm"
+          ? "ကျေးဇူးပြု၍ Online ကြေးစာရွက် (ပုံ သို့မဟုတ် စာသား) ထည့်သွင်းပါ။"
+          : "Please provide Online odds sheet."
+      );
+      return;
+    }
+    setLoadingOnline(true);
+    setError(null);
+    try {
+      const matches = await executeScan(onlineImage, onlineText, "online");
+      setOnlineScanned(matches);
+      safeSetLocalStorage("odds_online_scanned", JSON.stringify(matches));
+      if (onlineText) safeSetLocalStorage("odds_online_text", onlineText);
+      setScanSubTab("online");
+      setActiveTab("scan");
+    } catch (err: any) {
+      setError(err.message || "Online Scan error");
+    } finally {
+      setLoadingOnline(false);
+    }
+  };
+
+  const handleScanBoth = async () => {
+    if ((!localImage && !localText.trim()) || (!onlineImage && !onlineText.trim())) {
+      setError(
+        language === "mm"
+          ? "Scan Both အတွက် Local နှင့် Online စာရွက်နှစ်ခုလုံး ပူးတွဲတင်ပေးရန် လိုအပ်ပါသည်။"
+          : "Scan Both requires both Local and Online sheets."
+      );
+      return;
+    }
+    setLoadingBoth(true);
+    setError(null);
+    try {
+      const [localMatches, onlineMatches] = await Promise.all([
+        executeScan(localImage, localText, "local"),
+        executeScan(onlineImage, onlineText, "online"),
+      ]);
+
+      setLocalScanned(localMatches);
+      setOnlineScanned(onlineMatches);
+      safeSetLocalStorage("odds_local_scanned", JSON.stringify(localMatches));
+      safeSetLocalStorage("odds_online_scanned", JSON.stringify(onlineMatches));
+      if (localText) safeSetLocalStorage("odds_local_text", localText);
+      if (onlineText) safeSetLocalStorage("odds_online_text", onlineText);
+
+      setScanSubTab("local");
+      setActiveTab("scan");
+    } catch (err: any) {
+      setError(err.message || "Scan Both error");
+    } finally {
+      setLoadingBoth(false);
+    }
+  };
+
+  const handleCompareScanned = async () => {
+    if (localScanned.length === 0) {
+      setError(
+        language === "mm"
+          ? "Local Scan ဒေတာ မရှိသေးပါ။ Local ကို အရင် Scan ဖတ်ပါ။"
+          : "Please scan Local baseline first."
+      );
+      return;
+    }
+    if (onlineScanned.length === 0) {
+      setError(
+        language === "mm"
+          ? "Online Scan ဒေတာ မရှိသေးပါ။ Online ကိုပါ Scan ဖတ်ပြီးမှ တိုက်စစ်ပါ။"
+          : "Please scan Online website odds before comparing."
+      );
+      return;
+    }
+    setCompareLoading(true);
+    setError(null);
+
+    try {
+      const response = await fetch("/api/compare-scanned", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          localScanned,
+          onlineScanned,
+          customApiKey,
+          apiProvider,
+          openRouterEndpoint,
+          openRouterModel,
+          language,
+        }),
+      });
+
+      const { data, raw } = await readJson(response);
+      if (!data) throw new Error(describeBadResponse(response, raw));
+      if (!response.ok) throw new Error(data.error || "Failed to compare");
+
+      setResult(data);
+      setActiveTab("compare");
+
+      const newHistoryItem: SavedHistoryItem = {
+        id: Date.now().toString(),
+        date: new Date().toLocaleString(),
+        summary: data.summary || "တိုက်စစ်ပြီးစီးပါပြီ",
+        count: data.matches?.length || 0,
+        result: data,
+        localScanned: [...localScanned],
+        onlineScanned: [...onlineScanned],
+      };
+      const updatedHistory = [newHistoryItem, ...history.slice(0, 19)];
+      setHistory(updatedHistory);
+      safeSetLocalStorage("odds_saved_history_tables_v3", JSON.stringify(updatedHistory));
+    } catch (err: any) {
+      setError(err.message || "Comparison error");
+    } finally {
+      setCompareLoading(false);
+    }
+  };
+
+  const handleMatchFieldChange = (
+    subTab: "local" | "online",
+    index: number,
+    field: keyof ScannedMatch,
+    value: string
+  ) => {
+    if (subTab === "local") {
+      const updated = [...localScanned];
+      updated[index] = { ...updated[index], [field]: value };
+      // A manual name edit settles the "read twice, differs" flag.
+      if (field === "homeTeam" || field === "awayTeam") {
+        updated[index].nameCheck = "ok";
+        updated[index].nameAltHome = "";
+        updated[index].nameAltAway = "";
+      }
+      setLocalScanned(updated);
+      scheduleLocalStorageWrite("odds_local_scanned", JSON.stringify(updated));
+    } else {
+      const updated = [...onlineScanned];
+      updated[index] = { ...updated[index], [field]: value };
+      setOnlineScanned(updated);
+      scheduleLocalStorageWrite("odds_online_scanned", JSON.stringify(updated));
+    }
+  };
+
+  /**
+   * Toggles which team carries the "↑". Clicking the already-active side turns
+   * the arrow off so the user has full manual control over Home / Away / None.
+   */
+  const handlePickArrow = (index: number, onAway: boolean) => {
+    const apply = (list: ScannedMatch[]) =>
+      list.map((row, i) => {
+        if (i !== index) return row;
+        const alreadyActive = isSet(row.arrowPicked) && Boolean(row.awayHasArrow) === onAway;
+        if (alreadyActive) {
+          return { ...row, homeHasArrow: false, awayHasArrow: false, arrowPicked: false };
+        }
+        return { ...row, homeHasArrow: !onAway, awayHasArrow: onAway, arrowPicked: true };
+      });
+    if (scanSubTab === "local") {
+      const updated = apply(localScanned);
+      setLocalScanned(updated);
+      safeSetLocalStorage("odds_local_scanned", JSON.stringify(updated));
+    } else {
+      const updated = apply(onlineScanned);
+      setOnlineScanned(updated);
+      safeSetLocalStorage("odds_online_scanned", JSON.stringify(updated));
+    }
+  };
+
+  /* ---------------------------------------------------------------- *
+   * Team names, per league
+   * ---------------------------------------------------------------- */
+
+  const activeTeams = (groups: LeagueTeamNames[] = leagueTeams): TeamName[] => {
+    const group = groups.find((g) => leagueKey(g.league) === leagueKey(activeTeamLeague));
+    return group ? group.teams : [];
+  };
+
+  /**
+   * Case-insensitive search across team names AND their aliases, plus the
+   * league name. Myanmar has no case, so a plain lowercase compare is enough.
+   * `searchHits` is how many entries matched — the caller uses it to tell
+   * "no leagues at all" apart from "nothing matched this search".
+   */
+  const teamSearchText = teamSearch.trim().toLowerCase();
+  const filteredLeagueGroups = (() => {
+    const open = leagueTeams.filter((g) => leagueKey(g.league) === leagueKey(activeTeamLeague));
+    const pool = activeTeamLeague ? open : leagueTeams;
+    if (!teamSearchText) return pool.map((g) => ({ league: g.league, teams: g.teams }));
+    return pool
+      .map((g) => ({
+        league: g.league,
+        teams: g.teams.filter(
+          (team) =>
+            team.name.toLowerCase().includes(teamSearchText) ||
+            team.aliases.some((alias) => alias.toLowerCase().includes(teamSearchText))
+        ),
+      }))
+      .filter((g) => g.teams.length > 0);
+  })();
+  const searchHitCount = filteredLeagueGroups.reduce((sum, g) => sum + g.teams.length, 0);
+
+  /**
+   * Rewrites scanned team names to the registry's spelling, inside each row's
+   * own league. Names the registry does not know are left exactly as scanned —
+   * the Missing Teams report lists them so they can be added to the text list.
+   */
+  const applySavedTeamNames = (list: ScannedMatch[]): ScannedMatch[] => {
+    if (!leagueTeams.length) return list;
+    return list.map((row) => {
+      const league = row.league || "";
+      if (!normalizeTeamKey(league) || !normalizeTeamKey(row.homeTeam || row.awayTeam)) return row;
+      const homeTeam = resolveTeamNameInLeague(row.homeTeam, league, leagueTeams);
+      const awayTeam = resolveTeamNameInLeague(row.awayTeam, league, leagueTeams);
+      if (homeTeam === row.homeTeam && awayTeam === row.awayTeam) return row;
+      return { ...row, homeTeam, awayTeam };
+    });
+  };
+
+  /* ── Registry sync ───────────────────────────────────────────────────
+   * data/team-names.txt is compiled into a validated JSON file before deploy.
+   * This browser never writes a team name; it only pulls `GET /api/team-names`
+   * and keeps the result as a cache for the next page load. */
+
+  const syncTeamNames = async (manual = true) => {
+    setRegistryLoading(true);
+    setRegistryError(null);
+    try {
+      const res = await fetch("/api/team-names", {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      const { data: parsedData, raw } = await readJson(res);
+      const data: any = parsedData;
+      if (!res.ok || !data || data.ok !== true) {
+        // A 503 carries the validator's list, which is far more useful than
+        // "HTTP 503". Anything else falls back to the generic description.
+        const details =
+          data && Array.isArray(data.errors) && data.errors.length
+            ? data.errors.map((line: any) => String(line)).join("\n")
+            : describeBadResponse(res, raw);
+        throw new Error(details);
+      }
+
+      const groups = normalizeRegistryGroups(data.leagues);
+      const nextMeta: RegistryMeta = {
+        sha: typeof data.sha === "string" ? data.sha : "",
+        updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : "",
+        source: data.source === "bundled" ? "bundled" : "file",
+        stale: Boolean(data.stale),
+        warnings: Array.isArray(data.warnings) ? data.warnings.map(String) : [],
+        errors: Array.isArray(data.errors) ? data.errors.map(String) : [],
+        syncedAt: new Date().toISOString(),
+      };
+
+      leagueTeamsRef.current = groups;
+      setLeagueTeams(groups);
+      setRegistryMeta(nextMeta);
+      safeSetLocalStorage(TEAM_NAMES_CACHE_KEY, JSON.stringify({ meta: nextMeta, leagues: groups }));
+
+      if (manual) {
+        const teamCount = groups.reduce((sum, group) => sum + group.teams.length, 0);
+        setToastMsg(
+          nextMeta.stale
+            ? language === "mm"
+              ? "Registry ဖိုင် မှားနေသည် — နောက်ဆုံး မိတ္တူဟောင်းကို သုံးနေသည်"
+              : "The registry file is broken — using the last good copy"
+            : language === "mm"
+            ? `Sync ပြီးပါပြီ — လိဂ် ${groups.length}၊ အသင်း ${teamCount}`
+            : `Synced ${groups.length} league(s), ${teamCount} team(s)`
+        );
+        setTimeout(() => setToastMsg(null), nextMeta.stale ? 4200 : 2600);
+      }
+    } catch (err) {
+      const message = err instanceof Error && err.message ? err.message : String(err);
+      setRegistryError(message);
+      if (manual) {
+        setToastMsg(language === "mm" ? "Registry sync မအောင်မြင်ပါ" : "Registry sync failed");
+        setTimeout(() => setToastMsg(null), 3000);
+      }
+    } finally {
+      setRegistryLoading(false);
+    }
+  };
+
+  // Refresh on start. The cached copy is already on screen, so a failure here
+  // only changes the status line — it never empties the team list.
+  useEffect(() => {
+    void syncTeamNames(false);
+    // Intentionally once: a language switch must not re-fetch the registry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* ── Missing teams ───────────────────────────────────────────────────
+   * Every scanned spelling the registry cannot resolve is listed per league,
+   * so the text file can be updated with a concrete to-do list. */
+
+  type MissingTeamEntry = {
+    league: string;
+    /** false = the league itself is not in the registry yet. */
+    leagueKnown: boolean;
+    name: string;
+    /** How many rows printed this spelling. */
+    count: number;
+  };
+
+  const missingTeams = useMemo<MissingTeamEntry[]>(() => {
+    const found = new Map<string, MissingTeamEntry>();
+    [...localScanned, ...onlineScanned].forEach((row) => {
+      const league = normalizeTeamKey(row.league);
+      if (!league) return;
+      // A scan often prints an alias ("Serie A"). Group under the registry's
+      // canonical league so copied rows paste into the right Teams block
+      // instead of creating a second, colliding league.
+      const matchedLeague = leagueTeams.find((group) => leagueMatchesGroup(league, group));
+      const canonicalLeague = matchedLeague ? matchedLeague.league : league;
+      [row.homeTeam, row.awayTeam].forEach((raw) => {
+        const name = normalizeTeamKey(raw);
+        if (!name) return;
+        if (findRegistryTeam(name, league, leagueTeams)) return;
+        const key = `${teamKey(canonicalLeague)}|${teamKey(name)}`;
+        const existing = found.get(key);
+        if (existing) {
+          existing.count += 1;
+          return;
+        }
+        found.set(key, {
+          league: canonicalLeague,
+          leagueKnown: Boolean(matchedLeague),
+          name,
+          count: 1,
+        });
+      });
+    });
+    // Unknown leagues first: those are the biggest gap in the registry.
+    return [...found.values()].sort(
+      (a, b) =>
+        Number(a.leagueKnown) - Number(b.leagueKnown) ||
+        a.league.localeCompare(b.league) ||
+        b.count - a.count ||
+        a.name.localeCompare(b.name)
+    );
+  }, [localScanned, onlineScanned, leagueTeams]);
+
+  const missingByLeague = useMemo(() => {
+    const groups = new Map<string, { league: string; leagueKnown: boolean; teams: MissingTeamEntry[] }>();
+    missingTeams.forEach((entry) => {
+      const key = teamKey(entry.league);
+      const existing = groups.get(key);
+      if (existing) existing.teams.push(entry);
+      else groups.set(key, { league: entry.league, leagueKnown: entry.leagueKnown, teams: [entry] });
+    });
+    return [...groups.values()];
+  }, [missingTeams]);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/team-name-providers")
+      .then((response) => (response.ok ? readJson(response) : null))
+      .then(({ data }: any = {}) => {
+        if (!active || !data?.ok) return;
+        setTeamProviderInfo({
+          defaultProvider: data.defaultProvider === "openrouter" ? "openrouter" : "gemini",
+          serverOpenRouterConfigured: Boolean(data.serverOpenRouterConfigured),
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const generateTeamSuggestions = async (providerOverride?: "gemini" | "openrouter") => {
+    const league = teamListLeague.trim();
+    if (!league) {
+      setTeamGenerationError(language === "mm" ? "လိဂ်အမည်ကို အရင်ဖြည့်ပါ။" : "Enter a league name first.");
+      return;
+    }
+    if (teamSuggestions.length > 0 && !window.confirm(language === "mm" ? "လက်ရှိ စာရင်းကို AI အကြံပြုစာရင်းအသစ်ဖြင့် အစားထိုးမလား။" : "Replace the current draft with a new AI list?")) return;
+    // When generation is requested without a provider choice, prefer a
+    // configured OpenRouter key. The Gemini free tier can run out of quota
+    // while OpenRouter is still available.
+    const providerToUse = providerOverride || (teamProviderInfo?.serverOpenRouterConfigured ? "openrouter" : apiProvider);
+    const keyForProvider = providerToUse === "openrouter" && teamProviderInfo?.serverOpenRouterConfigured ? "" : customApiKey;
+    setTeamGenerationLoading(true);
+    setTeamGenerationError(null);
+    setTeamSaveError(null);
+    setTeamSaveMessage(null);
+    try {
+      // Stop before the browser or a proxy reports an opaque network error.
+      // The server already answers inside this budget, so an empty timeout
+      // here always becomes a readable message in the Team Names panel.
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 42_000);
+      let response: Response;
+      try {
+        response = await fetch("/api/generate-team-names", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            league,
+            season: teamListSeason.trim(),
+            apiProvider: providerToUse,
+            customApiKey: keyForProvider,
+            openRouterEndpoint,
+            openRouterModel,
+          }),
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+      const { data, raw } = await readJson(response);
+      if (!response.ok || !data) throw new Error(data?.error || describeBadResponse(response, raw));
+      if (!Array.isArray(data.teams) || !data.teams.length) throw new Error(language === "mm" ? "AI မှ အသင်းစာရင်း မရရှိပါ။" : "The AI returned no teams.");
+      const generatedLeague = String(data.league || league);
+      setTeamListLeague(generatedLeague);
+      setTeamSuggestionsLeague(generatedLeague);
+      setTeamSuggestionsSeason(String(data.season || ""));
+      setTeamSuggestions(data.teams.map((team: any) => ({
+        name: String(team.name || ""),
+        burmese: String(team.burmese || ""),
+        aliases: Array.isArray(team.aliases)
+          ? team.aliases.map(String).map(normalizeTeamKey).filter(Boolean)
+          : String(team.aliases || "").split(/[;,]/).map(normalizeTeamKey).filter(Boolean),
+      })));
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        setTeamGenerationError(
+          language === "mm"
+            ? "AI မှ ၄၂ စက္ကန့်အတွင်း အသင်းစာရင်း မရလာပါ။ ထပ်မံကြိုးစားပါ သို့မဟုတ် ဆက်တင်မှာ အခြား AI ဝန်ဆောင်မှုကို ရွေးပါ။"
+            : "The AI did not return a team list within 42 seconds. Try again or switch the AI provider in Settings."
+        );
+      } else {
+        setTeamGenerationError(err?.message || (language === "mm" ? "စာရင်းထုတ်ရာတွင် အမှားဖြစ်သည်။" : "Could not generate the team list."));
+      }
+    } finally {
+      setTeamGenerationLoading(false);
+    }
+  };
+
+  const changeTeamSaveMode = (mode: "auto" | "key" | "open") => {
+    setTeamSaveMode(mode);
+    setTeamSaveError(null);
+    try {
+      localStorage.setItem(TEAM_SAVE_MODE_KEY, mode);
+    } catch {}
+  };
+  const saveApprovedTeamSuggestions = async () => {
+    const league = teamSuggestionsLeague.trim();
+    const cleanTeams = teamSuggestions.map((team) => ({
+      name: team.name.trim(),
+      burmese: team.burmese.trim(),
+      aliases: team.aliases.map((alias) => alias.trim()).filter(Boolean),
+    }));
+    const seen = new Set<string>();
+    const invalid = cleanTeams.some((team) => {
+      const key = team.name.toLocaleLowerCase();
+      if (!team.name || !team.burmese || seen.has(key)) return true;
+      seen.add(key);
+      return false;
+    });
+    // "key" here means the user chose to type one; the server's own token is
+    // sent by the route and never asked for.
+    const keyRequired = teamSaveMode === "key" && !teamUnlockToken;
+    if (!league || invalid || (keyRequired && !teamSaveToken.trim()) || !teamSuggestions.length) {
+      // The dialog names its own missing piece: a blank key looks like a dead
+      // button otherwise.
+      setTeamSaveError(
+        keyRequired && !teamSaveToken.trim()
+          ? language === "mm" ? "အတည်ပြုသော့ ထည့်ပါ — သို့မဟုတ် “သော့မပါဘဲ သိမ်းမည်” ကို ရွေးပါ။" : "Enter the approval key — or pick “Save without a key”."
+          : language === "mm" ? "လိဂ်နှင့် အသင်းတိုင်း၏ အင်္ဂလိပ်/မြန်မာအမည် နှစ်မျိုးလုံး ဖြည့်ထားရမည်။" : "Every team needs both an English and a Burmese name, plus the league."
+      );
+      return;
+    }
+    if (teamSaveFocusedRef.current) return;
+    teamSaveFocusedRef.current = true;
+    setTeamSaveFocused(true);
+    setTeamSaveLoading(true);
+    setTeamSaveError(null);
+    // The key field and the "no key" mode share one input, so route by what
+    // was actually typed: a signed u1.* unlock redeems itself, an empty value
+    // lets the route use the token it already holds, and anything else is a
+    // key the user rotated by hand.
+    const typed = teamSaveToken.trim();
+    const approveWithUnlock = !/^u1\./.test(typed) ? false : true;
+    try {
+      const response = await fetch("/api/save-team-names", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(approveWithUnlock
+          ? { league, teams: cleanTeams, unlockToken: typed || teamUnlockToken }
+          : { league, teams: cleanTeams, approvalToken: typed, unlockToken: !typed ? teamUnlockToken : "" }),
+      });
+      const { data, raw } = await readJson(response);
+      if (!response.ok || !data?.ok) throw new Error(data?.error || describeBadResponse(response, raw));
+      if (data.mode === "open") changeTeamSaveMode("open");
+      if (typeof data.unlockToken === "string" && data.unlockToken) {
+        setTeamUnlockToken(data.unlockToken);
+        try {
+          localStorage.setItem(TEAM_UNLOCK_KEY, data.unlockToken);
+        } catch {}
+      }
+      setTeamSaveMessage(language === "mm"
+        ? `Sheet ထဲသိမ်းပြီးပါပြီ — အသင်း ${Number(data.addedTeams) || 0} သင်း၊ အခြားအမည် ${Number(data.addedAliases) || 0} ခု အသစ်ထည့်ခဲ့သည်။${data.mode === "open" ? " (သော့မပါဘဲ သိမ်းထားသည် — ဒီစက်တွင် အလုပ်ဖြစ်နေသည်။)" : ""}`
+        : `Saved to the sheet — added ${Number(data.addedTeams) || 0} teams and ${Number(data.addedAliases) || 0} other names.${data.mode === "open" ? " (Saved without a key — this browser now remembers the unlock.)" : ""}`);
+      setTeamSaveToken("");
+      setTeamSaveDialogOpen(false);
+    } catch (err: any) {
+      const message = String(err?.message || "");
+      // A key typed by hand (or a stale remember-unlock) is worth switching to
+      // the key field for; a failure the server's own token caused is not.
+      if (typed || ((approveWithUnlock || teamUnlockToken) && /unlock|Unauthorized|authorize/i.test(message)) || /needsKey|သော့ ထည့်မည်/.test(message)) {
+        changeTeamSaveMode("key");
+        setTeamUnlockToken("");
+        try {
+          localStorage.removeItem(TEAM_UNLOCK_KEY);
+        } catch {}
+      }
+      setTeamSaveError(message || (language === "mm" ? "Sheet ထဲသိမ်းမရပါ။" : "Could not save to the sheet."));
+    } finally {
+      setTeamSaveLoading(false);
+      teamSaveFocusedRef.current = false;
+      setTeamSaveFocused(false);
+    }
+  };
+
+  const handleCopyMissingTeams = async () => {
+    if (!missingTeams.length) return;
+    // Paste these league sections directly into data/team-names.txt.
+    const text = missingByLeague
+      .map((group) => `[${group.league}]\n${group.teams.map((team) => team.name).join(", ")}`)
+      .join("\n\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedMissing(true);
+      setTimeout(() => setCopiedMissing(false), 2000);
+    } catch {
+      setToastMsg(language === "mm" ? "Copy မလုပ်နိုင်ပါ" : "Could not copy");
+      setTimeout(() => setToastMsg(null), 2400);
+    }
+  };
+
+  const handleAddMatchRow = (subTab: "local" | "online") => {
+    const blankRow: ScannedMatch = {
+      league: language === "mm" ? "အထွေထွေလိဂ် (General League)" : "General League",
+      time: "",
+      homeTeam: "",
+      awayTeam: "",
+      handicap: "",
+      homeOdds: "",
+      awayOdds: "",
+      goalLine: "",
+      overOdds: "",
+      underOdds: "",
+    };
+    if (subTab === "local") {
+      const updated = [...localScanned, blankRow];
+      setLocalScanned(updated);
+      safeSetLocalStorage("odds_local_scanned", JSON.stringify(updated));
+    } else {
+      const updated = [...onlineScanned, blankRow];
+      setOnlineScanned(updated);
+      safeSetLocalStorage("odds_online_scanned", JSON.stringify(updated));
+    }
+    setIsEditMode(true);
+  };
+
+  const handleDeleteMatchRow = (subTab: "local" | "online", index: number) => {
+    if (subTab === "local") {
+      const updated = localScanned.filter((_, i) => i !== index);
+      setLocalScanned(updated);
+      safeSetLocalStorage("odds_local_scanned", JSON.stringify(updated));
+    } else {
+      const updated = onlineScanned.filter((_, i) => i !== index);
+      setOnlineScanned(updated);
+      safeSetLocalStorage("odds_online_scanned", JSON.stringify(updated));
+    }
+  };
+
+  const clearScannedData = () => {
+    if (
+      !window.confirm(
+        language === "mm"
+          ? "Scan ရလဒ်နှင့် တင်ထားသော ပုံများ အားလုံးကို ဖျက်မည်လား? ပြန်ယူ၍ မရပါ။"
+          : "Clear all scanned rows and uploaded images? This cannot be undone."
+      )
+    ) {
+      return;
+    }
+    setLocalScanned([]);
+    setOnlineScanned([]);
+    setLocalImage(null);
+    setOnlineImage(null);
+    setLocalText("");
+    setOnlineText("");
+    safeRemoveLocalStorage("odds_local_scanned");
+    safeRemoveLocalStorage("odds_online_scanned");
+    safeRemoveLocalStorage("odds_local_text");
+    safeRemoveLocalStorage("odds_online_text");
+  };
+
+  const clearHistory = () => {
+    if (
+      !window.confirm(
+        language === "mm"
+          ? "သိမ်းထားသော မှတ်တမ်းအားလုံးကို ဖျက်မည်လား? ပြန်ယူ၍ မရပါ။"
+          : "Delete every saved history record? This cannot be undone."
+      )
+    ) {
+      return;
+    }
+    setHistory([]);
+    safeRemoveLocalStorage("odds_saved_history_tables_v3");
+  };
+
+  const handleCopyComparisonSummary = async () => {
+    if (!result) return;
+    const discrepantMatches = result.matches?.filter((m) => m.hasDiscrepancy) || [];
+    const lines = [
+      `📊 Football Odds Comparison (${new Date().toLocaleString()})`,
+      `Summary: ${result.summary}`,
+      "",
+      ...(discrepantMatches.length > 0
+        ? [
+            `⚠️ Discrepant Matches (${discrepantMatches.length}):`,
+            ...discrepantMatches.map(
+              (m, idx) =>
+                `${idx + 1}. [${m.time}] ${m.homeTeam} vs ${m.awayTeam}\n   Local: Body ${m.local?.handicap || "-"} (${m.local?.homeOdds || "-"}/${m.local?.awayOdds || "-"}) | G ${m.local?.goalLine || "-"}\n   Online: Body ${m.online?.handicap || "-"} (${m.online?.homeOdds || "-"}/${m.online?.awayOdds || "-"}) | G ${m.online?.goalLine || "-"}\n   Note: ${m.discrepancyNote}`
+            ),
+          ]
+        : ["✅ No major discrepancies found."]),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setCopiedSummary(true);
+      setTimeout(() => setCopiedSummary(false), 2000);
+    } catch (err) {
+      console.error("Failed to copy:", err);
+    }
+  };
+
+  const isLight = theme === "light";
+
+  /**
+   * Everything the top-bar search can find: pages, teams, scanned rows and
+   * saved history, flattened into one list so the search component only has to
+   * filter it. `t` is deliberately not a dependency (it is rebuilt every
+   * render); `language` changes are what actually require a rebuild.
+   */
+  const searchHits = useMemo<SearchHit[]>(() => {
+    const hits: SearchHit[] = [];
+
+    const pages: Array<[AppTab, string]> = [
+      ["dashboard", t("dash")],
+      ["scan", t("scan")],
+      ["compare", t("compare")],
+      ["history", t("history")],
+      ["teamNames", language === "mm" ? "အသင်းနာမည်များ" : "Team Names"],
+      ["settings", t("settings")],
+    ];
+    pages.forEach(([tab, label]) => hits.push({ id: `page-${tab}`, kind: "page", tab, label }));
+
+    leagueTeams.forEach((group) =>
+      group.teams.forEach((team) =>
+        hits.push({
+          id: `team-${leagueKey(group.league)}-${team.name}`,
+          kind: "team",
+          tab: "teamNames",
+          label: team.name,
+          sub: group.league,
+          terms: `${team.name} ${team.aliases.join(" ")} ${group.league}`,
+          query: team.name,
+        })
+      )
+    );
+
+    const addScanRows = (rows: ScannedMatch[], source: "local" | "online") =>
+      rows.forEach((row, index) =>
+        hits.push({
+          id: `scan-${source}-${index}`,
+          kind: "scan",
+          tab: "scan",
+          label: `${row.homeTeam} vs ${row.awayTeam}`,
+          sub: [row.league, row.time, source === "local" ? "Local Baseline" : "Online Website"]
+            .filter(Boolean)
+            .join(" · "),
+          terms: `${row.homeTeam} ${row.awayTeam} ${row.league || ""} ${row.time || ""} ${
+            source === "local" ? "local baseline" : "online website"
+          }`,
+          scanSource: source,
+        })
+      );
+    addScanRows(localScanned, "local");
+    addScanRows(onlineScanned, "online");
+
+    history.forEach((item) =>
+      hits.push({
+        id: `history-${item.id}`,
+        kind: "history",
+        tab: "history",
+        label: item.summary || item.date,
+        sub: `${item.date} · ${item.count} ${language === "mm" ? "ပွဲစဉ်" : "matches"}`,
+        terms: `${item.summary} ${item.date} ${(item.result?.matches || [])
+          .map((match) => `${match.homeTeam} ${match.awayTeam} ${match.time}`)
+          .join(" ")}`,
+        query: item.date,
+      })
+    );
+
+    return hits;
+  }, [leagueTeams, localScanned, onlineScanned, history, language]);
+
+  /** Jump to a result's page and pre-fill that page's filter when it has one.
+   *  Scan rows deliberately do not filter the table: editing and deleting use
+   *  the row index, so a filtered list would point at the wrong record. */
+  const handleSearchSelect = (hit: SearchHit) => {
+    setActiveTab(hit.tab);
+    setMobileMenuOpen(false);
+    setSearchOpen(false);
+    if (hit.kind === "team" && hit.query) setTeamSearch(hit.query);
+    if (hit.kind === "scan" && hit.scanSource) setScanSubTab(hit.scanSource);
+    if (hit.kind === "history" && hit.query) setHistoryQuery(hit.query);
+  };
+
+  const historySearchText = historyQuery.trim().toLowerCase();
+  const visibleHistory = historySearchText
+    ? history.filter((item) =>
+        `${item.summary} ${item.date} ${(item.result?.matches || [])
+          .map((match) => `${match.homeTeam} ${match.awayTeam} ${match.time}`)
+          .join(" ")}`
+          .toLowerCase()
+          .includes(historySearchText)
+      )
+    : history;
+
+  /** Rows are displayed grouped under their league header, in the order the
+   *  sheet prints them. */
+  const groupByDefaultLeague = (matches: ScannedMatch[]) => {
+    const groups: { [league: string]: Array<{ match: ScannedMatch; globalIndex: number }> } = {};
+    matches.forEach((match, globalIndex) => {
+      const league = match.league?.trim() || (language === "mm" ? "အထွေထွေလိဂ်" : "General League");
+      if (!groups[league]) groups[league] = [];
+      groups[league].push({ match, globalIndex });
+    });
+    return groups;
+  };
+
+  const currentScannedList = scanSubTab === "local" ? localScanned : onlineScanned;
+  const currentReferenceImage = scanSubTab === "local" ? localImage : onlineImage;
+
+  /**
+   * The sheet prints an "↑" immediately to the RIGHT of the team name that owns
+   * Body 2. We render that arrow inline after the team name, so no extra column
+   * is needed — the arrow alone tells you which side carries the price.
+   */
+
+  /** Body 1 and Body 2 are printed in the same unit (e.g. "1 -70"), so a
+   *  price change is simply "did the text change?". */
+  const hasChange = (current?: string, previous?: string) => {
+    const a = (current || "").trim();
+    const b = (previous || "").trim();
+    return !!b && a !== b;
+  };
+
+  const TRACKED_FIELDS = ["handicap", "awayOdds", "goalLine", "goalDown"] as const;
+
+  const changedFields = (m: ScannedMatch) =>
+    TRACKED_FIELDS.filter((f) => hasChange(m[f], m[`prev${f[0].toUpperCase()}${f.slice(1)}` as keyof ScannedMatch] as string));
+
+  const changedCount = (list: ScannedMatch[]) => list.filter((m) => changedFields(m).length > 0).length;
+
+  const currentChangedCount = changedCount(currentScannedList);
+
+  /**
+   * Freezes the current prices as "before 5:30pm" and clears any old baseline,
+   * so the next scan can be compared against it. Call this before re-scanning.
+   */
+  const snapshotBaseline = (subTab: "local" | "online") => {
+    const list = subTab === "local" ? localScanned : onlineScanned;
+    const stamped = list.map((m) => ({
+      ...m,
+      prevHandicap: m.handicap,
+      prevAwayOdds: m.awayOdds,
+      prevGoalLine: m.goalLine,
+      prevGoalDown: m.goalDown,
+    }));
+    if (subTab === "local") {
+      setLocalScanned(stamped);
+      safeSetLocalStorage("odds_local_scanned", JSON.stringify(stamped));
+    } else {
+      setOnlineScanned(stamped);
+      safeSetLocalStorage("odds_online_scanned", JSON.stringify(stamped));
+    }
+    setToastMsg(t("baselineSaved"));
+    setTimeout(() => setToastMsg(null), 2600);
+  };
+
+  const clearChanges = (subTab: "local" | "online") => {
+    const list = subTab === "local" ? localScanned : onlineScanned;
+    const cleared = list.map(({ prevHandicap, prevHomeOdds, prevAwayOdds, prevGoalLine, prevGoalDown, prevOverOdds, prevUnderOdds, ...rest }) => rest);
+    if (subTab === "local") {
+      setLocalScanned(cleared);
+      safeSetLocalStorage("odds_local_scanned", JSON.stringify(cleared));
+    } else {
+      setOnlineScanned(cleared);
+      safeSetLocalStorage("odds_online_scanned", JSON.stringify(cleared));
+    }
+  };
+
+  /**
+   * The menu shows whether the selected provider actually has a key. Only a
+   * masked tail is ever rendered, so nothing usable leaks on screen.
+   */
+  const activeKey = (apiProvider === "openrouter" ? openRouterApiKey : geminiApiKey).trim();
+  const keyActive = activeKey.length > 0;
+  const maskedKey = keyActive
+    ? `${activeKey.slice(0, 4)}••••••${activeKey.slice(-4)}`
+    : "";
+
+  /**
+   * Light mode has a white page, so the 400/500 emerald and amber the dark
+   * theme uses fall to ~2:1 contrast and read as washed-out. These pair helpers
+   * keep the same hue but drop to the 600/700 shade on light backgrounds.
+   */
+  const accent = (dark: string, light: string) => (isLight ? light : dark);
+  const GOOD = "text-emerald-600";
+  const WARN = "text-amber-600";
+  const goodText = accent("text-emerald-500", GOOD);
+  const goodSoftText = accent("text-emerald-400", GOOD);
+  const warnText = accent("text-amber-500", WARN);
+  const goodChip = isLight
+    ? "bg-emerald-50 text-emerald-700 border-emerald-300"
+    : "bg-emerald-500/15 text-emerald-500 border-emerald-500/30";
+  const warnChip = isLight
+    ? "bg-amber-50 text-amber-700 border-amber-300"
+    : "bg-amber-500/15 text-amber-500 border-amber-500/30";
+
+  const pageTitle =
+    activeTab === "dashboard"
+      ? t("dash")
+      : activeTab === "scan"
+      ? t("scan")
+      : activeTab === "compare"
+      ? t("compare")
+      : activeTab === "history"
+      ? t("history")
+      : activeTab === "teamNames"
+      ? language === "mm"
+        ? "အသင်းနာမည်များ"
+        : "Team Names"
+      : t("settings");
+
+  /** Shared look for the square 40px icon buttons in the top bar. The display
+   *  utility is set per button: mixing `hidden` with a base `inline-flex` here
+   *  would let the base class win and leak the desktop toggle onto mobile. */
+  const headerIconButton = `items-center justify-center h-btn w-btn rounded-btn border transition shrink-0 ${
+    isLight
+      ? "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+      : "border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800"
+  }`;
+
+  return (
+    <div
+      className={`h-screen overflow-hidden flex flex-col md:flex-row font-sans text-base transition-colors duration-200 ${
+        isLight
+          ? "bg-slate-50 text-slate-900"
+          : "bg-slate-950 text-slate-100 selection:bg-emerald-500 selection:text-slate-950"
+      }`}
+    >
+      {/* LEFT SIDEBAR MENU — pinned: it never scrolls with the page. */}
+      <Sidebar
+        language={language}
+        isLight={isLight}
+        activeTab={activeTab}
+        mobileMenuOpen={mobileMenuOpen}
+        onToggleMobile={() => setMobileMenuOpen((open) => !open)}
+        onToggleCollapse={toggleSidebar}
+        collapsed={sidebarCollapsed}
+        onSelect={(tab) => {
+          setActiveTab(tab);
+          setMobileMenuOpen(false);
+        }}
+        t={t}
+        scanCount={localScanned.length + onlineScanned.length}
+        compareCount={result?.matches?.filter((m) => m.hasDiscrepancy).length || 0}
+        historyCount={history.length}
+        teamCount={leagueTeams.reduce((sum, g) => sum + g.teams.length, 0)}
+        apiProvider={apiProvider}
+        keyActive={keyActive}
+        maskedKey={maskedKey}
+      />
+
+      {/* Main Content Area — the only column that scrolls. */}
+      <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
+        {/* Top bar — same h-header height and same px-shell gutter as the
+            page below it. Left: page title. Right: site-wide search. The
+            drawer toggle lives in the sidebar itself, beside the brand. */}
+        <header
+          className={`h-header px-shell md:px-shell-lg flex items-center justify-between gap-3 sticky top-0 z-20 shrink-0 backdrop-blur border-b ${
+            isLight ? "bg-white/90 border-slate-200" : "bg-slate-900/90 border-slate-800"
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span
+              className={`text-sm font-bold uppercase tracking-wide truncate ${
+                isLight ? "text-slate-700" : "text-slate-300"
+              }`}
+            >
+              {pageTitle}
+            </span>
+          </div>
+
+          <div className="flex flex-1 items-center justify-end gap-2 min-w-0">
+            <GlobalSearch
+              hits={searchHits}
+              language={language}
+              isLight={isLight}
+              onSelect={handleSearchSelect}
+              className="hidden w-64 md:block xl:w-80"
+            />
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              aria-label={language === "mm" ? "ရှာရန်" : "Search"}
+              className={`inline-flex md:hidden ${headerIconButton}`}
+            >
+              <Search className="h-5 w-5" strokeWidth={2.2} />
+            </button>
+          </div>
+
+          {/* Below md there is no room for a 256px field, so the icon opens a
+              search bar that covers the header until it is dismissed. */}
+          {searchOpen && (
+            <div
+              className={`absolute inset-0 z-30 flex items-center gap-2 px-shell md:hidden ${
+                isLight ? "bg-white" : "bg-slate-900"
+              }`}
+            >
+              <GlobalSearch
+                autoFocus
+                hits={searchHits}
+                language={language}
+                isLight={isLight}
+                onSelect={handleSearchSelect}
+                className="flex-1"
+              />
+              <button
+                type="button"
+                onClick={() => setSearchOpen(false)}
+                aria-label={language === "mm" ? "ရှာကွက် ပိတ်မည်" : "Close search"}
+                className={`inline-flex ${headerIconButton}`}
+              >
+                <X className="h-5 w-5" strokeWidth={2.2} />
+              </button>
+            </div>
+          )}
+        </header>
+
+        {/* Content Body: the scan tab spans the full width so the odds table
+            fits without a horizontal scrollbar (only the table scrolls). */}
+        <main
+          className={`flex-1 min-w-0 p-shell md:p-shell-lg w-full mx-auto space-y-8 ${
+            activeTab === "scan" ? "max-w-none" : "max-w-7xl"
+          }`}
+        >
+          {toastMsg && (
+            <div className={`fixed bottom-6 right-6 z-50 rounded-xl px-4 py-3 text-sm font-medium shadow-lg border animate-fadeIn ${isLight ? "bg-white text-emerald-700 border-emerald-300" : "bg-emerald-500/15 border-emerald-500/40 text-emerald-400"}`}>
+              ✓ {toastMsg}
+            </div>
+          )}
+          {error && (
+            <div
+              className={`rounded-2xl p-4 text-sm flex items-center justify-between gap-3 border ${
+                isLight
+                  ? "bg-red-50 border-red-200 text-red-700"
+                  : "bg-red-950/40 border-red-500/30 text-red-300"
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <ShieldAlert className="w-5 h-5 text-red-500 shrink-0" />
+                <div className="min-w-0 space-y-1">
+                  <p className="break-words">{friendlyErrorText(error)}</p>
+                  {/* Which provider/model was asked, so a timeout is actionable:
+                      "switch model" needs to show what is currently selected.
+                      Hidden for network errors: the provider is not the fault
+                      and the label only adds noise. */}
+                  {(() => {
+                    const label = providerLabelForError(
+                      error,
+                      apiProvider,
+                      openRouterModel || DEFAULT_OPENROUTER_MODEL
+                    );
+                    return label ? (
+                      <p className={`text-[11px] ${isLight ? "text-red-500/80" : "text-red-400/70"}`}>
+                        {label}
+                      </p>
+                    ) : null;
+                  })()}
+                </div>
+              </div>
+              <button
+                onClick={() => setError(null)}
+                className="p-1 rounded hover:bg-red-500/10"
+                aria-label="Dismiss error"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {/* TAB 1: DASHBOARD */}
+          {activeTab === "dashboard" && (
+            <div className="space-y-8 animate-fadeIn">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-stretch">
+                {/* Local Upload */}
+                <div
+                  onPaste={(e) => handleImagePaste(e, "local")}
+                  className={`border rounded-3xl p-7 shadow-xl relative overflow-hidden transition-all duration-300 hover:shadow-2xl hover:border-emerald-500/60 flex flex-col ${
+                    isLight
+                      ? "bg-white border-emerald-500/30"
+                      : "bg-gradient-to-b from-slate-900/90 to-slate-950/90 border-emerald-500/40"
+                  }`}
+                >
+                  {/* The badge is pinned to the corner again. `pr-40` keeps the
+                      title clear of it instead of letting it sit on top of
+                      the text, and `self-start` stops the header row from
+                      stretching when the badge is the taller of the two. */}
+                  <div className="flex items-start gap-3.5 mb-5 pr-24">
+                    <div className={`shrink-0 p-3 rounded-xl ${isLight ? "bg-emerald-50 text-emerald-700" : "bg-emerald-500/10 text-emerald-500"}`}>
+                      <FileText className="w-6 h-6" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className={`font-bold text-base ${isLight ? "text-slate-900" : "text-slate-100"}`}>
+                        {t("localTitle")}
+                      </h3>
+                      <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                        {t("localSub")}
+                      </p>
+                    </div>
+                  </div>
+                  <div
+                    className={`absolute top-0 right-0 bg-gradient-to-l from-emerald-500/30 to-teal-500/10 ${goodSoftText} text-xs font-bold leading-none px-4 py-2 rounded-bl-2xl uppercase border-l border-b border-emerald-500/30 backdrop-blur-sm whitespace-nowrap`}
+                  >
+                    {t("localBadge")}
+                  </div>
+
+                  <div
+                    className={`border-2 border-dashed rounded-xl p-6 text-center transition cursor-pointer relative ${
+                      isLight
+                        ? "border-slate-300 hover:border-emerald-500 bg-slate-50"
+                        : "border-slate-700 hover:border-emerald-500/50 bg-slate-950/40"
+                    }`}
+                  >
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => handleImageUpload(e, "local")}
+                      className="absolute inset-0 opacity-0 cursor-pointer"
+                    />
+                    {localImage ? (
+                      <div className="space-y-2.5 relative z-10 pointer-events-none">
+                        <img
+                          src={localImage}
+                          alt="Local"
+                          className="max-h-40 mx-auto rounded object-contain border border-slate-700"
+                        />
+                        <div className="flex items-center justify-center gap-3 pointer-events-auto">
+                          <p className={`text-sm font-medium ${goodText}`}>
+                            {language === "mm" ? "ပုံတင်ပြီးပါပြီ" : "Image uploaded"}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setLocalImage(null);
+                            }}
+                            className="px-2.5 py-1 rounded-lg text-xs bg-red-500/15 text-red-400 hover:bg-red-500/25"
+                          >
+                            {language === "mm" ? "ပုံဖယ်ရန်" : "Remove"}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-2 py-4">
+                        <ImageIcon className="w-8 h-8 mx-auto text-slate-400" />
+                        <p className={`text-sm font-medium ${isLight ? "text-slate-700" : "text-slate-300"}`}>
+                          {t("localUploadPrompt")}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-4">
+                    <textarea
+                      value={localText}
+                      onChange={(e) => {
+                        setLocalText(e.target.value);
+                        safeSetLocalStorage("odds_local_text", e.target.value);
+                      }}
+                      placeholder={t("localTextPlaceholder")}
+                      rows={3}
+                      className={`w-full rounded-xl p-3.5 text-sm border transition resize-none ${
+                        isLight
+                          ? "bg-slate-50 border-slate-200 text-slate-900"
+                          : "bg-slate-950 border-slate-800 text-slate-100 focus:border-emerald-500"
+                      }`}
+                    />
+                  </div>
+
+                  {/* mt-auto pins the action to the bottom of the card, so the
+                      two buttons share one baseline even when one body is
+                      taller. Same height, radius and leading as Scan Both. */}
+                  <div className="mt-auto pt-5">
+                    <button
+                      onClick={handleScanLocal}
+                      disabled={loadingLocal || loadingBoth}
+                      className={`w-full h-10 px-4 rounded-xl font-bold text-sm leading-none transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-md relative overflow-hidden ${
+                        loadingLocal
+                          ? "bg-emerald-950/80 border-2 border-emerald-500 text-emerald-300 shadow-emerald-500/20 cursor-wait"
+                          : "bg-emerald-500 text-slate-950 hover:bg-emerald-400 shadow-emerald-500/30"
+                      }`}
+                    >
+                      {loadingLocal ? (
+                        <>
+                          <div className="flex items-center gap-2">
+                            <Sparkles className={`w-4 h-4 animate-spin ${goodSoftText}`} />
+                            <span>{language === "mm" ? "Local စကန်ဖတ်နေသည်..." : "Scanning Local..."}</span>
+                            <span className="font-mono bg-emerald-500/20 px-2 py-0.5 rounded text-xs text-emerald-300">
+                              {localProgress}%
+                            </span>
+                            <span className={`font-mono text-xs ${goodSoftText}`}>{scanElapsed}s</span>
+                          </div>
+                          <div className="absolute bottom-0 left-0 right-0 h-1 bg-slate-900 overflow-hidden">
+                            <div
+                              className="h-full bg-gradient-to-r from-emerald-400 to-teal-300 transition-all duration-300"
+                              style={{ width: `${localProgress}%` }}
+                            />
+                          </div>
+                        </>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <ScanText className="w-4 h-4" />
+                          <span>{t("scanLocalBtn")}</span>
+                        </div>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Online Upload */}
+                <div
+                  onPaste={(e) => handleImagePaste(e, "online")}
+                  className={`border rounded-3xl p-7 shadow-xl relative overflow-hidden transition-all duration-300 hover:shadow-2xl hover:border-sky-500/60 flex flex-col ${
+                    isLight
+                      ? "bg-white border-sky-500/30"
+                      : "bg-gradient-to-b from-slate-900/90 to-slate-950/90 border-sky-500/40"
+                  }`}
+                >
+                  <div className="flex items-start gap-3.5 mb-5 pr-24">
+                    <div className={`shrink-0 p-3 rounded-xl ${isLight ? "bg-sky-50 text-sky-600" : "bg-sky-500/10 text-sky-500"}`}>
+                      <ExternalLink className="w-6 h-6" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className={`font-bold text-base ${isLight ? "text-slate-900" : "text-slate-100"}`}>
+                        {t("onlineTitle")}
+                      </h3>
+                      <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                        {t("onlineSub")}
+                      </p>
+                    </div>
+                  </div>
+                  <div
+                    className={`absolute top-0 right-0 bg-gradient-to-l from-sky-500/30 to-blue-500/10 text-sky-400 text-xs font-bold leading-none px-4 py-2 rounded-bl-2xl uppercase border-l border-b border-sky-500/30 backdrop-blur-sm whitespace-nowrap`}
+                  >
+                    {t("onlineBadge")}
+                  </div>
+
+                  <div
+                    className={`border-2 border-dashed rounded-xl p-6 text-center transition cursor-pointer relative ${
+                      isLight
+                        ? "border-slate-300 hover:border-sky-500 bg-slate-50"
+                        : "border-slate-700 hover:border-sky-500/50 bg-slate-950/40"
+                    }`}
+                  >
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => handleImageUpload(e, "online")}
+                      className="absolute inset-0 opacity-0 cursor-pointer"
+                    />
+                    {onlineImage ? (
+                      <div className="space-y-2.5 relative z-10 pointer-events-none">
+                        <img
+                          src={onlineImage}
+                          alt="Online"
+                          className="max-h-40 mx-auto rounded object-contain border border-slate-700"
+                        />
+                        <div className="flex items-center justify-center gap-3 pointer-events-auto">
+                          <p className="text-sm text-sky-500 font-medium">
+                            {language === "mm" ? "ပုံတင်ပြီးပါပြီ" : "Image uploaded"}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOnlineImage(null);
+                            }}
+                            className="px-2.5 py-1 rounded-lg text-xs bg-red-500/15 text-red-400 hover:bg-red-500/25"
+                          >
+                            {language === "mm" ? "ပုံဖယ်ရန်" : "Remove"}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-2 py-4">
+                        <ImageIcon className="w-8 h-8 mx-auto text-slate-400" />
+                        <p className={`text-sm font-medium ${isLight ? "text-slate-700" : "text-slate-300"}`}>
+                          {t("onlineUploadPrompt")}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-4">
+                    <textarea
+                      value={onlineText}
+                      onChange={(e) => {
+                        setOnlineText(e.target.value);
+                        safeSetLocalStorage("odds_online_text", e.target.value);
+                      }}
+                      placeholder={t("onlineTextPlaceholder")}
+                      rows={3}
+                      className={`w-full rounded-xl p-3.5 text-sm border transition resize-none ${
+                        isLight
+                          ? "bg-slate-50 border-slate-200 text-slate-900"
+                          : "bg-slate-950 border-slate-800 text-slate-100 focus:border-sky-500"
+                      }`}
+                    />
+                  </div>
+
+                  <div className="mt-auto pt-5">
+                    <button
+                      onClick={handleScanOnline}
+                      disabled={loadingOnline || loadingBoth}
+                      className={`w-full h-10 px-4 rounded-xl font-bold text-sm leading-none transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-md relative overflow-hidden ${
+                        loadingOnline
+                          ? "bg-sky-950/80 border-2 border-sky-500 text-sky-300 shadow-sky-500/20 cursor-wait"
+                          : "bg-sky-500 text-slate-950 hover:bg-sky-400 shadow-sky-500/30"
+                      }`}
+                    >
+                      {loadingOnline ? (
+                        <>
+                          <div className="flex items-center gap-2">
+                            <Sparkles className="w-4 h-4 animate-spin text-sky-400" />
+                            <span>{language === "mm" ? "Online စကန်ဖတ်နေသည်..." : "Scanning Online..."}</span>
+                            <span className="font-mono bg-sky-500/20 px-2 py-0.5 rounded text-xs text-sky-300">
+                              {onlineProgress}%
+                            </span>
+                            <span className="font-mono text-xs text-sky-400/80">{scanElapsed}s</span>
+                          </div>
+                          <div className="absolute bottom-0 left-0 right-0 h-1 bg-slate-900 overflow-hidden">
+                            <div
+                              className="h-full bg-gradient-to-r from-sky-400 to-blue-300 transition-all duration-300"
+                              style={{ width: `${onlineProgress}%` }}
+                            />
+                          </div>
+                        </>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <ScanText className="w-4 h-4" />
+                          <span>{t("scanOnlineBtn")}</span>
+                        </div>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Full width, same height, radius and leading as the two sheet
+                  buttons (h-10 / rounded-xl / leading-none), so all three
+                  read as one control group and line up with the cards. */}
+              <div>
+                <button
+                  onClick={handleScanBoth}
+                  disabled={loadingBoth || loadingLocal || loadingOnline}
+                  className={`w-full h-10 px-4 rounded-xl font-bold text-sm leading-none transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-md relative overflow-hidden ${
+                    loadingBoth
+                      ? "bg-gradient-to-r from-emerald-500/20 to-teal-500/20 border-2 border-emerald-500/40 text-emerald-300 cursor-wait shadow-emerald-500/10"
+                      : "bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 hover:from-emerald-400 hover:to-teal-400 shadow-emerald-500/20"
+                  }`}
+                >
+                  {loadingBoth ? (
+                    <>
+                      <div className="flex items-center gap-2.5">
+                        <Sparkles className={`w-4 h-4 animate-spin ${goodSoftText}`} />
+                        <span>
+                          {language === "mm" ? "စာရွက်နှစ်ခုလုံး စကန်ဖတ်နေသည်..." : "Scanning Both Sheets..."}
+                        </span>
+                        <span className="font-mono bg-emerald-500/20 px-2 py-0.5 rounded text-xs text-emerald-300">
+                          {bothProgress}%
+                        </span>
+                        <span className={`font-mono text-xs ${goodSoftText}`}>{scanElapsed}s</span>
+                      </div>
+                      <div className="absolute bottom-0 left-0 right-0 h-1 bg-slate-900/20 overflow-hidden">
+                        <div
+                          className="h-full bg-gradient-to-r from-emerald-400 to-teal-300 transition-all duration-300"
+                          style={{ width: `${bothProgress}%` }}
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <ScanText className="w-4 h-4" />
+                      <span>{t("scanBothBtn")}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: SCAN RESULT & SEAMLESS EDIT MODE */}
+          {activeTab === "scan" && (
+            <div className="space-y-6 animate-fadeIn">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h2 className={`font-bold text-base ${isLight ? "text-slate-900" : "text-white"}`}>
+                    {language === "mm" ? "စကန်ဖတ်ထားသော ဇယား (Scan Result Table)" : "Scan Result Table"}
+                  </h2>
+                  <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                    {language === "mm"
+                      ? "စာရွက်မှားဖတ်မိပါက အတန်းကို နှစ်ချက်နှိပ်၍ တိုက်ရိုက်ပြင်ဆင်/ထပ်ထည့်နိုင်သည်"
+                      : "Double-click a row to edit it in place"}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {currentReferenceImage && (
+                    <button
+                      onClick={() => setShowReferenceImage(!showReferenceImage)}
+                      className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${
+                        showReferenceImage
+                          ? "bg-sky-500 text-slate-950"
+                          : isLight
+                          ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
+                          : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                      }`}
+                    >
+                      <ZoomIn className="w-4 h-4" />
+                      <span>{language === "mm" ? "မူရင်းပုံကြည့်ရန်" : "Reference Image"}</span>
+                    </button>
+                  )}
+
+                  <button
+                    onClick={() => handleAddMatchRow(scanSubTab)}
+                    className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${
+                      isLight
+                        ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
+                        : "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30"
+                    }`}
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{language === "mm" ? "ပွဲထည့်မည်" : "Add Match"}</span>
+                  </button>
+
+                  {/* Edit mode is entered by double-clicking a row in the table
+                      (and left the same way); there is no dedicated toggle. */}
+
+                  <button
+                    onClick={clearScannedData}
+                    title={language === "mm" ? "စကန်ဒေတာများ ဖျက်မည်" : "Clear Scanned Data"}
+                    className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${
+                      isLight
+                        ? "bg-red-100 text-red-700 hover:bg-red-200"
+                        : "bg-red-950/60 text-red-300 hover:bg-red-900/60 border border-red-500/30"
+                    }`}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>{language === "mm" ? "ဖျက်မည်" : "Clear"}</span>
+                  </button>
+
+                  <div
+                    className={`p-1.5 rounded-2xl border flex items-center gap-1.5 ${
+                      isLight ? "bg-white border-slate-200" : "bg-slate-900 border-slate-800"
+                    }`}
+                  >
+                    <button
+                      onClick={() => setScanSubTab("local")}
+                      className={`px-4 py-2 rounded-xl text-xs font-bold transition ${
+                        scanSubTab === "local"
+                          ? "bg-emerald-500 text-slate-950 shadow-sm"
+                          : isLight
+                          ? "text-slate-700 hover:bg-slate-100"
+                          : "text-slate-300 hover:bg-slate-800"
+                      }`}
+                    >
+                      Local Baseline ({localScanned.length})
+                    </button>
+                    <button
+                      onClick={() => setScanSubTab("online")}
+                      className={`px-4 py-2 rounded-xl text-xs font-bold transition ${
+                        scanSubTab === "online"
+                          ? "bg-sky-500 text-slate-950 shadow-sm"
+                          : isLight
+                          ? "text-slate-700 hover:bg-slate-100"
+                          : "text-slate-300 hover:bg-slate-800"
+                      }`}
+                    >
+                      Online Website ({onlineScanned.length})
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {showReferenceImage && currentReferenceImage && (
+                <div
+                  className={`border rounded-2xl p-4 ${
+                    isLight ? "bg-white border-slate-200" : "bg-slate-900 border-slate-800"
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs font-semibold text-sky-400">
+                      {scanSubTab === "local" ? "Local Baseline Image" : "Online Website Image"}
+                    </span>
+                    <button
+                      onClick={() => setShowReferenceImage(false)}
+                      className="text-xs text-slate-400 hover:text-slate-200"
+                    >
+                      {language === "mm" ? "ပိတ်ရန်" : "Close"}
+                    </button>
+                  </div>
+                  <img
+                    src={currentReferenceImage}
+                    alt="Reference"
+                    className="max-h-96 mx-auto rounded-lg object-contain border border-slate-700"
+                  />
+                </div>
+              )}
+
+              {currentScannedList.length === 0 ? (
+                <div
+                  className={`text-center py-20 rounded-2xl border ${
+                    isLight ? "bg-white border-slate-200" : "bg-slate-900/40 border-slate-800"
+                  }`}
+                >
+                  <ScanText className="w-12 h-12 text-slate-500 mx-auto mb-3" />
+                  <p className={`text-base font-medium ${isLight ? "text-slate-700" : "text-slate-300"}`}>
+                    {language === "mm"
+                      ? "ဒေတာ မရှိသေးပါ။ Dashboard တွင် Scan ဖတ်ပါ (သို့) 'ပွဲထည့်မည်' ဖြင့် ကိုယ်တိုင်ထည့်ပါ။"
+                      : "No matches yet. Scan from Dashboard or click 'Add Match'."}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-6">
+                  <div
+                    className={`border rounded-2xl p-6 shadow-md overflow-hidden ${
+                      isLight ? "bg-white border-slate-200" : "bg-slate-900/90 border-slate-800"
+                    }`}
+                  >
+                    <div
+                      className={`flex items-center justify-between mb-4 pb-3 border-b ${
+                        isLight ? "border-slate-200" : "border-slate-800"
+                      }`}
+                    >
+                      <h3
+                        className={`font-bold text-sm flex items-center gap-2.5 ${
+                          scanSubTab === "local" ? goodText : isLight ? "text-sky-700" : "text-sky-500"
+                        }`}
+                      >
+                        <FileText className="w-4 h-4" />
+                        {scanSubTab === "local" ? "Local Baseline Odds Sheet" : "Online Website Odds Sheet"}
+                      </h3>
+                      <span className={`text-xs font-mono ${warnText}`}>
+                        {isEditMode
+                          ? language === "mm"
+                            ? "ပြင်ဆင်ရန် အတန်းကို နှစ်ချက်နှိပ်ပါ"
+                            : "Seamless Editing Active"
+                          : language === "mm"
+                          ? "Clean View Mode"
+                          : "View Mode"}
+                      </span>
+                    </div>
+
+                    {/* Price-change toolbar: freeze today's prices, re-scan, then
+                        the changed rows are struck through and shown in red. */}
+                    <div
+                      className={`flex flex-wrap items-center gap-2 mb-3 p-2 rounded-xl border ${
+                        isLight ? "bg-slate-50 border-slate-200" : "bg-slate-950/60 border-slate-800"
+                      }`}
+                    >
+                      <button
+                        onClick={() => snapshotBaseline(scanSubTab)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-400 text-xs font-semibold hover:bg-amber-500/25 transition-colors"
+                        title={t("baselineHelp")}
+                      >
+                        <History className="w-3.5 h-3.5" />
+                        {t("baselineSave")}
+                      </button>
+                      <span
+                        className={`text-xs px-2.5 py-1.5 rounded-lg font-mono ${
+                          currentChangedCount > 0
+                            ? "bg-red-500/15 text-red-400 border border-red-500/40"
+                            : isLight
+                            ? "text-slate-500"
+                            : "text-slate-500"
+                        }`}
+                      >
+                        {currentChangedCount > 0
+                          ? `${currentChangedCount} ${t("changedRows")}`
+                          : t("noChange")}
+                      </span>
+                      {currentChangedCount > 0 && (
+                        <button
+                          onClick={() => clearChanges(scanSubTab)}
+                          className={`text-xs px-2.5 py-1.5 rounded-lg border transition-colors ${
+                            isLight
+                              ? "border-slate-300 text-slate-600 hover:bg-slate-100"
+                              : "border-slate-700 text-slate-400 hover:bg-slate-800"
+                          }`}
+                        >
+                          {t("clearChanges")}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="w-full overflow-x-auto">
+                      <table className="w-full min-w-[840px] text-left text-sm border-collapse table-fixed">
+                        {/* One grid for both modes: entering or leaving edit
+                            mode must not shift a single column, so the widths
+                            never depend on isEditMode. */}
+                        <colgroup>
+                          {/* 9 + 19 + 19 + 13 + 13 + 13 + 14 = 100 */}
+                          <col className="w-[9%]" />
+                          <col className="w-[19%]" />
+                          <col className="w-[19%]" />
+                          <col className="w-[13%]" />
+                          <col className="w-[13%]" />
+                          <col className="w-[13%]" />
+                          <col className="w-[14%]" />
+                        </colgroup>
+                        <thead>
+                          <tr
+                            className={`border-b ${
+                              isLight
+                                ? "bg-slate-100 text-slate-800 border-slate-300"
+                                : "bg-slate-950 text-slate-200 border-slate-700"
+                            }`}
+                          >
+                            <th className="py-3 px-2 border border-slate-700/30 text-center">အချိန်</th>
+                            <th className="py-3 px-3 border border-slate-700/30">အိမ်ရှင် (Home)</th>
+                            <th className="py-3 px-3 border border-slate-700/30">ဧည့်သည် (Away)</th>
+                            <th className="py-3 px-2 border border-slate-700/30 text-center">Body 1</th>
+                            <th className="py-3 px-2 border border-slate-700/30 text-center">Body 2</th>
+                            <th className="py-3 px-2 border border-slate-700/30 text-center">G ↑</th>
+                            <th className="py-3 px-2 border border-slate-700/30 text-center">G ↓</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {Object.entries(groupByDefaultLeague(currentScannedList)).map(([leagueName, entries]) => (
+                            <React.Fragment key={leagueName}>
+                              {/* League header spans the whole grid. The column
+                                  tracks are identical in both modes, so
+                                  toggling edit mode never shifts a column. */}
+                              <tr
+                                className={`font-bold text-center ${
+                                  isLight ? "bg-slate-200 text-slate-900" : "bg-slate-800 text-emerald-300"
+                                }`}
+                              >
+                                <td
+                                  colSpan={7}
+                                  className="py-2.5 px-4 border border-slate-700/30 text-sm tracking-wide select-none"
+                                >
+                                  {leagueName}
+                                </td>
+                              </tr>
+                              {entries.map(({ match: m, globalIndex }) => {
+                                const inputClass = `w-full bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-emerald-400 rounded px-1 ${
+                                  isLight ? "text-slate-900" : "text-slate-100"
+                                }`;
+                                const bodyChanged = hasChange(m.handicap, m.prevHandicap);
+                                const priceChanged = hasChange(m.awayOdds, m.prevAwayOdds);
+                                const goalUpChanged = hasChange(m.goalLine, m.prevGoalLine);
+                                const goalDownChanged = hasChange(m.goalDown, m.prevGoalDown);
+                                // Local sheets print both Body cells and both goal lines on
+                                // most rows. A blank cell is legal (some rows truly have no
+                                // G ↑ / G ↓), but a blank Body or a missing ↑ is usually a
+                                // scan miss — flag it so the user can check the row.
+                                const rowWarnings: string[] = [];
+                                if (scanSubTab === "local") {
+                                  if (!m.handicap) rowWarnings.push(language === "mm" ? "Body 1 ဗလာ" : "Body 1 blank");
+                                  if (!m.awayOdds) rowWarnings.push(language === "mm" ? "Body 2 ဗလာ" : "Body 2 blank");
+                                  if (!m.homeHasArrow && !m.awayHasArrow)
+                                    rowWarnings.push(language === "mm" ? "↑ မပါ" : "no ↑");
+                                  if (!m.goalLine && !m.goalDown)
+                                    rowWarnings.push(language === "mm" ? "G ↑/↓ ဗလာ" : "G ↑/↓ blank");
+                                  if (m.nameCheck === "diff")
+                                    rowWarnings.push(
+                                      language === "mm"
+                                        ? `အသင်းနာမည် နှစ်ကြိမ်ဖတ်တာ မတူ (${m.nameAltHome || "-"} / ${
+                                            m.nameAltAway || "-"
+                                          })`
+                                        : `team name read twice, differs (${m.nameAltHome || "-"} / ${
+                                            m.nameAltAway || "-"
+                                          })`
+                                    );
+                                }
+                                return (
+                                  <tr
+                                    key={globalIndex}
+                                    onDoubleClick={(e) => {
+                                      // A double-click inside a field selects a
+                                      // word — it must not also toggle the mode.
+                                      if ((e.target as HTMLElement).closest("input, textarea, select, button")) {
+                                        return;
+                                      }
+                                      setIsEditMode((on) => !on);
+                                    }}
+                                    title={
+                                      isEditMode
+                                        ? language === "mm"
+                                          ? "ထပ်နှိပ်၍ ပြပုံစံ ပြန်ကြည့်ရန်"
+                                          : "Double-click to view"
+                                        : language === "mm"
+                                        ? "ထပ်နှိပ်၍ ပြင်ရန်"
+                                        : "Double-click to edit"
+                                    }
+                                    className={`border-b border-slate-700/20 select-none ${
+                                      isEditMode
+                                        ? isLight
+                                          ? "hover:bg-amber-50"
+                                          : "hover:bg-slate-800/60"
+                                        : isLight
+                                        ? "hover:bg-slate-50"
+                                        : "hover:bg-slate-800/40"
+                                    }`}
+                                  >
+                                    <td
+                                      className={`py-2.5 px-2 border border-slate-700/20 text-center font-mono whitespace-nowrap ${
+                                        isLight ? "text-slate-600" : "text-slate-400"
+                                      }`}
+                                    >
+                                      {isEditMode ? (
+                                        <input
+                                          type="text"
+                                          value={m.time}
+                                          onChange={(e) =>
+                                            handleMatchFieldChange(scanSubTab, globalIndex, "time", e.target.value)
+                                          }
+                                          className={`${inputClass} text-center font-mono`}
+                                        />
+                                      ) : (
+                                        <span className="truncate">{localTimeOnly(m.time)}</span>
+                                      )}
+                                      {rowWarnings.length > 0 && (
+                                        <span
+                                          title={rowWarnings.join(" · ")}
+                                          className="block mt-1 text-[10px] leading-tight font-sans font-semibold text-amber-500"
+                                        >
+                                          ⚠ {rowWarnings.length}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-2 border border-slate-700/20 font-medium">
+                                      {isEditMode ? (
+                                        <div className="flex items-center gap-1">
+                                          {/* Nothing is marked until the user
+                                              picks a side. Clicking here hands
+                                              the marker to the home team. */}
+                                          <button
+                                            type="button"
+                                            onClick={() => handlePickArrow(globalIndex, false)}
+                                            title="နှိပ်ရင် ↑ ဤအသင်း (ပေါ်အသင်း) ဘက်သို့ ရောက်မည်"
+                                            className={`shrink-0 w-6 h-6 rounded text-xs font-bold border ${
+                                              isSet(m.homeHasArrow)
+                                                ? "bg-sky-500/25 border-sky-400 text-sky-300"
+                                                : "border-dashed border-slate-600 text-slate-600 hover:text-slate-400"
+                                            }`}
+                                          >
+                                            ↑
+                                          </button>
+                                          <input
+                                            type="text"
+                                            value={m.homeTeam}
+                                            placeholder="Home team"
+                                            onChange={(e) =>
+                                              handleMatchFieldChange(scanSubTab, globalIndex, "homeTeam", e.target.value)
+                                            }
+                                            className={inputClass}
+                                          />
+                                        </div>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 min-w-0">
+                                          {isSet(m.homeHasArrow) && (
+                                            <span
+                                              className="text-sky-400 font-bold leading-none shrink-0"
+                                              title="ကြေးရှိသော အပေါ်အသင်း"
+                                            >
+                                              ↑
+                                            </span>
+                                          )}
+                                          <span className="truncate">{m.homeTeam || "-"}</span>
+                                        </span>
+                                      )}
+                                      {m.nameCheck === "diff" && m.nameAltHome && (
+                                        <span
+                                          className="block mt-0.5 text-[10px] leading-tight text-amber-500/90"
+                                          title={
+                                            language === "mm"
+                                              ? "ဒုတိယအကြိမ်ဖတ်တာ — ဒီစာလုံးနဲ့ မတူပါ"
+                                              : "Second read disagreed — it saw this instead"
+                                          }
+                                        >
+                                          2nd: {m.nameAltHome}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-2 border border-slate-700/20 font-medium">
+                                      {isEditMode ? (
+                                        <div className="flex items-center gap-1">
+                                          {/* Same picker as the home cell —
+                                              nothing is marked automatically. */}
+                                          <button
+                                            type="button"
+                                            onClick={() => handlePickArrow(globalIndex, true)}
+                                            title="နှိပ်ရင် ↑ ဤအသင်း (ပေါ်အသင်း) ဘက်သို့ ရောက်မည်"
+                                            className={`shrink-0 w-6 h-6 rounded text-xs font-bold border ${
+                                              isSet(m.awayHasArrow)
+                                                ? "bg-sky-500/25 border-sky-400 text-sky-300"
+                                                : "border-dashed border-slate-600 text-slate-600 hover:text-slate-400"
+                                            }`}
+                                          >
+                                            ↑
+                                          </button>
+                                          <input
+                                            type="text"
+                                            value={m.awayTeam}
+                                            placeholder="Away team"
+                                            onChange={(e) =>
+                                              handleMatchFieldChange(scanSubTab, globalIndex, "awayTeam", e.target.value)
+                                            }
+                                            className={inputClass}
+                                          />
+                                        </div>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 min-w-0">
+                                          {isSet(m.awayHasArrow) && (
+                                            <span
+                                              className="text-sky-400 font-bold leading-none shrink-0"
+                                              title="ကြေးရှိသော အပေါ်အသင်း"
+                                            >
+                                              ↑
+                                            </span>
+                                          )}
+                                          <span className="truncate">{m.awayTeam || "-"}</span>
+                                        </span>
+                                      )}
+                                      {m.nameCheck === "diff" && m.nameAltAway && (
+                                        <span
+                                          className="block mt-0.5 text-[10px] leading-tight text-amber-500/90"
+                                          title={
+                                            language === "mm"
+                                              ? "ဒုတိယအကြိမ်ဖတ်တာ — ဒီစာလုံးနဲ့ မတူပါ"
+                                              : "Second read disagreed — it saw this instead"
+                                          }
+                                        >
+                                          2nd: {m.nameAltAway}
+                                        </span>
+                                      )}
+                                    </td>
+                                    {/* Body 1 — မူလဂိုးလိုင်းကြေး; old price struck through, new one red */}
+                                    <td
+                                      className={`py-2.5 px-2 border border-slate-700/20 text-center font-mono whitespace-nowrap ${
+                                        bodyChanged
+                                          ? "text-red-500"
+                                          : isLight
+                                          ? "text-slate-900"
+                                          : "text-slate-100"
+                                      }`}
+                                    >
+                                      {isEditMode ? (
+                                        <div className="flex flex-col gap-0.5 w-full min-w-0">
+                                          <input
+                                            type="text"
+                                            value={m.handicap}
+                                            onChange={(e) =>
+                                              handleMatchFieldChange(scanSubTab, globalIndex, "handicap", e.target.value)
+                                            }
+                                            className="w-full bg-transparent text-center font-mono text-sm focus:outline-none focus:ring-1 focus:ring-emerald-400 rounded px-1"
+                                          />
+                                          <input
+                                            type="text"
+                                            value={m.prevHandicap || ""}
+                                            placeholder="အရင်"
+                                            title="5:30pm မတိုင်မီ မူလကြေး (ခြစ်ပြရန်)"
+                                            onChange={(e) =>
+                                              handleMatchFieldChange(
+                                                scanSubTab,
+                                                globalIndex,
+                                                "prevHandicap",
+                                                e.target.value
+                                              )
+                                            }
+                                            className={`w-full bg-transparent text-center font-mono text-[11px] line-through opacity-70 focus:outline-none focus:ring-1 focus:ring-red-400 rounded px-1 ${
+                                              isLight ? "text-slate-500" : "text-slate-400"
+                                            }`}
+                                          />
+                                        </div>
+                                      ) : bodyChanged ? (
+                                        // Mirrors the printed sheet: old price struck
+                                        // through on the LEFT, new red price on the
+                                        // RIGHT, on the same line.
+                                        <span className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
+                                          <span className="line-through opacity-50 text-xs">{m.prevHandicap}</span>
+                                          <span>{m.handicap}</span>
+                                        </span>
+                                      ) : (
+                                        <span>{m.handicap || "-"}</span>
+                                      )}
+                                    </td>
+                                    {/* Body 2 — that team's price */}
+                                    <td
+                                      className={`py-2.5 px-2 border border-slate-700/20 text-center font-mono whitespace-nowrap ${
+                                        priceChanged
+                                          ? "text-red-500 font-bold"
+                                          : isLight
+                                          ? "text-slate-900"
+                                          : "text-slate-100"
+                                      }`}
+                                    >
+                                      {isEditMode ? (
+                                        <div className="flex flex-col gap-0.5 w-full min-w-0">
+                                          <input
+                                            type="text"
+                                            value={m.awayOdds}
+                                            onChange={(e) =>
+                                              handleMatchFieldChange(scanSubTab, globalIndex, "awayOdds", e.target.value)
+                                            }
+                                            className={`${inputClass} text-center font-mono`}
+                                          />
+                                          <input
+                                            type="text"
+                                            value={m.prevAwayOdds || ""}
+                                            placeholder="အရင်"
+                                            title="5:30pm မတိုင်မီ မူလကြေး (ခြစ်ပြရန်)"
+                                            onChange={(e) =>
+                                              handleMatchFieldChange(
+                                                scanSubTab,
+                                                globalIndex,
+                                                "prevAwayOdds",
+                                                e.target.value
+                                              )
+                                            }
+                                            className={`w-full bg-transparent text-center font-mono text-[11px] line-through opacity-70 focus:outline-none focus:ring-1 focus:ring-red-400 rounded px-1 ${
+                                              isLight ? "text-slate-500" : "text-slate-400"
+                                            }`}
+                                          />
+                                        </div>
+                                      ) : priceChanged ? (
+                                        // Mirrors the printed sheet: old price struck
+                                        // through on the LEFT, new red price on the
+                                        // RIGHT, on the same line.
+                                        <span className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
+                                          <span className="line-through opacity-50 text-xs">{m.prevAwayOdds}</span>
+                                          <span>{m.awayOdds}</span>
+                                        </span>
+                                      ) : (
+                                        <span>{m.awayOdds || "-"}</span>
+                                      )}
+                                    </td>
+                                    {/* G ↑ — left-hand progress column, owned by the ↑ side */}
+                                    <td
+                                      className={`py-2.5 px-2 border border-slate-700/20 text-center font-mono whitespace-nowrap ${
+                                        goalUpChanged ? "text-red-500 font-bold" : isLight ? "text-slate-900" : "text-slate-100"
+                                      }`}
+                                    >
+                                      {isEditMode ? (
+                                        <div className="flex flex-col gap-0.5 w-full min-w-0">
+                                          <input
+                                            type="text"
+                                            value={m.goalLine || ""}
+                                            onChange={(e) =>
+                                              handleMatchFieldChange(scanSubTab, globalIndex, "goalLine", e.target.value)
+                                            }
+                                            className={`w-full bg-transparent text-center font-mono text-sm focus:outline-none focus:ring-1 focus:ring-emerald-400 rounded px-1 ${
+                                              isLight ? "text-slate-900" : "text-slate-100"
+                                            }`}
+                                          />
+                                          <input
+                                            type="text"
+                                            value={m.prevGoalLine || ""}
+                                            placeholder="အရင်"
+                                            title="5:30pm မတိုင်မီ မူလကြေး (ခြစ်ပြရန်)"
+                                            onChange={(e) =>
+                                              handleMatchFieldChange(
+                                                scanSubTab,
+                                                globalIndex,
+                                                "prevGoalLine",
+                                                e.target.value
+                                              )
+                                            }
+                                            className={`w-full bg-transparent text-center font-mono text-[11px] line-through opacity-70 focus:outline-none focus:ring-1 focus:ring-red-400 rounded px-1 ${
+                                              isLight ? "text-slate-500" : "text-slate-400"
+                                            }`}
+                                          />
+                                        </div>
+                                      ) : goalUpChanged ? (
+                                        // Mirrors the printed sheet: old price struck
+                                        // through on the LEFT, new red price on the
+                                        // RIGHT, on the same line.
+                                        <span className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
+                                          <span className="line-through opacity-50 text-xs">{m.prevGoalLine}</span>
+                                          <span>{m.goalLine}</span>
+                                        </span>
+                                      ) : (
+                                        <span>{m.goalLine || "-"}</span>
+                                      )}
+                                    </td>
+                                    {/* G ↓ — far-right column: the Goal Under line (ဂိုးအောက်) */}
+                                    <td
+                                      className={`py-2.5 px-2 border border-slate-700/20 text-center font-mono whitespace-nowrap ${
+                                        goalDownChanged ? "text-red-500 font-bold" : isLight ? "text-slate-900" : "text-slate-100"
+                                      }`}
+                                    >
+                                      {isEditMode ? (
+                                        <div className="flex flex-col gap-0.5 w-full min-w-0">
+                                          <input
+                                            type="text"
+                                            value={m.goalDown || ""}
+                                            onChange={(e) =>
+                                              handleMatchFieldChange(scanSubTab, globalIndex, "goalDown", e.target.value)
+                                            }
+                                            className={`w-full bg-transparent text-center font-mono text-sm focus:outline-none focus:ring-1 focus:ring-emerald-400 rounded px-1 ${
+                                              isLight ? "text-slate-900" : "text-slate-100"
+                                            }`}
+                                          />
+                                          <input
+                                            type="text"
+                                            value={m.prevGoalDown || ""}
+                                            placeholder="အရင်"
+                                            title="5:30pm မတိုင်မီ မူလကြေး (ခြစ်ပြရန်)"
+                                            onChange={(e) =>
+                                              handleMatchFieldChange(
+                                                scanSubTab,
+                                                globalIndex,
+                                                "prevGoalDown",
+                                                e.target.value
+                                              )
+                                            }
+                                            className={`w-full bg-transparent text-center font-mono text-[11px] line-through opacity-70 focus:outline-none focus:ring-1 focus:ring-red-400 rounded px-1 ${
+                                              isLight ? "text-slate-500" : "text-slate-400"
+                                            }`}
+                                          />
+                                        </div>
+                                      ) : goalDownChanged ? (
+                                        // Mirrors the printed sheet: old price struck
+                                        // through on the LEFT, new red price on the
+                                        // RIGHT, on the same line.
+                                        <span className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
+                                          <span className="line-through opacity-50 text-xs">{m.prevGoalDown}</span>
+                                          <span>{m.goalDown}</span>
+                                        </span>
+                                      ) : (
+                                        m.goalDown || <span className="opacity-40">-</span>
+                                      )}
+                                    </td>
+                                    {/* The delete action floats over the last
+                                        cell instead of owning a column of its
+                                        own, so the grid stays fixed. The cell
+                                        must be positioned itself — `absolute`
+                                        would otherwise resolve against the
+                                        table and stack every button. */}
+                                    {isEditMode && (
+                                      <td className="relative w-0 p-0 border-0">
+                                        <button
+                                          onClick={() => handleDeleteMatchRow(scanSubTab, globalIndex)}
+                                          className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-red-400 hover:bg-red-500/15"
+                                          title="Delete row"
+                                        >
+                                          <Trash2 className="w-4 h-4" />
+                                        </button>
+                                      </td>
+                                    )}
+                                  </tr>
+                                );
+                              })}
+                            </React.Fragment>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Proceed to Compare Button */}
+                  <div className="flex justify-center pt-4">
+                    <button
+                      onClick={handleCompareScanned}
+                      disabled={compareLoading}
+                      className="px-10 py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 font-bold text-sm shadow-xl shadow-emerald-500/20 hover:from-emerald-400 hover:to-teal-400 transition disabled:opacity-50 flex items-center gap-3 cursor-pointer"
+                    >
+                      {compareLoading ? (
+                        <>
+                          <RefreshCw className="w-5 h-5 animate-spin" />
+                          {language === "mm" ? "ဒေတာများကို တိုက်စစ်နေပါပြီ..." : "Comparing verified data..."}
+                        </>
+                      ) : (
+                        <>
+                          <CheckCheck className="w-5 h-5" />
+                          {t("compareVerifiedBtn")}
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: ODDS COMPARISON TABLE */}
+          {activeTab === "compare" && (
+            <div className="space-y-6 animate-fadeIn">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className={`font-bold text-base ${isLight ? "text-slate-900" : "text-white"}`}>
+                    {t("compare")}
+                  </h2>
+                  <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                    {language === "mm"
+                      ? "Local Baseline နှင့် Online ကြေး နှိုင်းယှဉ်ချက်"
+                      : "Side-by-side comparison table"}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  {result && (
+                    <button
+                      onClick={handleCopyComparisonSummary}
+                      className={`px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 transition ${
+                        isLight
+                          ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
+                          : "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30"
+                      }`}
+                    >
+                      {copiedSummary ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                      {copiedSummary
+                        ? language === "mm"
+                          ? "Copy ကူးပြီးပါပြီ"
+                          : "Copied"
+                        : language === "mm"
+                        ? "Summary Copy ကူးရန်"
+                        : "Copy Summary"}
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setActiveTab("scan")}
+                    className={`px-4 py-2 rounded-xl text-sm transition ${
+                      isLight
+                        ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
+                        : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                    }`}
+                  >
+                    {t("backToScan")}
+                  </button>
+                </div>
+              </div>
+
+              {!result ? (
+                <div
+                  className={`text-center py-20 rounded-2xl border ${
+                    isLight ? "bg-white border-slate-200" : "bg-slate-900/40 border-slate-800"
+                  }`}
+                >
+                  <Scale className="w-12 h-12 text-slate-500 mx-auto mb-3" />
+                  <p className={`text-base font-medium ${isLight ? "text-slate-700" : "text-slate-300"}`}>
+                    {language === "mm" ? "ရလဒ် မရှိသေးပါ။" : "No results yet."}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-6">
+                  <div
+                    className={`border rounded-2xl p-6 shadow-md ${
+                      isLight ? "bg-white border-slate-200" : "bg-slate-900/80 border-slate-800"
+                    }`}
+                  >
+                    <h3 className={`text-sm font-semibold flex items-center gap-2.5 mb-3 ${goodText}`}>
+                      <TrendingUp className="w-5 h-5" />
+                      {language === "mm" ? "AI ခြုံငုံသုံးသပ်ချက်" : "AI Summary"}
+                    </h3>
+                    <p
+                      className={`text-sm leading-relaxed p-4 rounded-xl border ${
+                        isLight
+                          ? "bg-slate-50 border-slate-200 text-slate-900"
+                          : "bg-slate-950/60 border-slate-800 text-slate-100"
+                      }`}
+                    >
+                      {result.summary}
+                    </p>
+                  </div>
+
+                  <div
+                    className={`p-3.5 rounded-2xl border flex items-center justify-between gap-4 ${
+                      isLight ? "bg-white border-slate-200" : "bg-slate-900/40 border-slate-800"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-3 text-sm">
+                      <span className={isLight ? "text-slate-600 font-medium" : "text-slate-400 font-medium"}>
+                        {language === "mm" ? "စစ်ထုတ်ရန်:" : "Filter:"}
+                      </span>
+                      <button
+                        onClick={() => setComparisonFilter("all")}
+                        className={`px-3.5 py-2 rounded-xl font-medium transition ${
+                          comparisonFilter === "all"
+                            ? "bg-emerald-500 text-slate-950 font-bold"
+                            : isLight
+                            ? "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                            : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                        }`}
+                      >
+                        {language === "mm" ? "အားလုံး" : "All"} ({result.matches?.length || 0})
+                      </button>
+                      <button
+                        onClick={() => setComparisonFilter("discrepancy")}
+                        className={`px-3.5 py-2 rounded-xl font-medium transition ${
+                          comparisonFilter === "discrepancy"
+                            ? "bg-amber-500 text-slate-950 font-bold"
+                            : isLight
+                            ? "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                            : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                        }`}
+                      >
+                        {language === "mm" ? "ကြေးဟ" : "Discrepant"} (
+                        {result.matches?.filter((m) => m.hasDiscrepancy).length || 0})
+                      </button>
+                      <button
+                        onClick={() => setComparisonFilter("matched")}
+                        className={`px-3.5 py-2 rounded-xl font-medium transition ${
+                          comparisonFilter === "matched"
+                            ? "bg-teal-500 text-slate-950 font-bold"
+                            : isLight
+                            ? "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                            : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                        }`}
+                      >
+                        {language === "mm" ? "ကြေးတူ" : "Matched"} (
+                        {result.matches?.filter((m) => !m.hasDiscrepancy).length || 0})
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`border rounded-2xl overflow-hidden shadow-md ${
+                      isLight ? "bg-white border-slate-200" : "bg-slate-900/80 border-slate-800"
+                    }`}
+                  >
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-sm">
+                        <thead>
+                          <tr
+                            className={`border-b ${
+                              isLight
+                                ? "bg-slate-100 text-slate-800 border-slate-200"
+                                : "bg-slate-950/80 text-slate-200 border-slate-800"
+                            }`}
+                          >
+                            <th className="py-4 px-4">{language === "mm" ? "အချိန်" : "Time"}</th>
+                            <th className="py-4 px-4">{language === "mm" ? "ပွဲစဉ် (Teams)" : "Match (Teams)"}</th>
+                            <th className={`py-4 px-4 bg-emerald-500/10 ${goodText}`}>Local Baseline</th>
+                            <th className="py-4 px-4 bg-sky-500/10 text-sky-500">Online Website</th>
+                            <th className="py-4 px-4">{language === "mm" ? "အခြေအနေ" : "Status"}</th>
+                            <th className="py-4 px-4">{language === "mm" ? "သုံးသပ်ချက်" : "Analysis"}</th>
+                          </tr>
+                        </thead>
+                        <tbody className={`divide-y ${isLight ? "divide-slate-200" : "divide-slate-800/50"}`}>
+                          {result.matches
+                            ?.filter((m) => {
+                              if (comparisonFilter === "discrepancy") return m.hasDiscrepancy;
+                              if (comparisonFilter === "matched") return !m.hasDiscrepancy;
+                              return true;
+                            })
+                            .map((m, idx) => (
+                              <tr
+                                key={m.id || idx}
+                                className={`${
+                                  m.hasDiscrepancy ? (isLight ? "bg-amber-50/60" : "bg-amber-950/10") : ""
+                                } ${isLight ? "hover:bg-slate-50" : "hover:bg-slate-800/40"}`}
+                              >
+                                <td className={`py-4 px-4 font-mono ${isLight ? "text-slate-600" : "text-slate-400"}`}>
+                                  {m.time}
+                                </td>
+                                <td className={`py-4 px-4 font-bold ${isLight ? "text-slate-900" : "text-slate-100"}`}>
+                                  {m.homeTeam} vs {m.awayTeam}
+                                </td>
+                                <td className="py-4 px-4 bg-emerald-500/5 font-mono">
+                                  <span className={`font-bold ${goodText}`}>Body: {m.local?.handicap || "-"}</span>
+                                  <span
+                                    className={`block text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}
+                                  >
+                                    အိမ် {m.local?.homeOdds || m.local?.handicap || "-"} / ဧည့် {m.local?.awayOdds || "-"}
+                                  </span>
+                                  {(m.local?.goalLine || m.local?.goalDown) && (
+                                    <span className={`block text-xs mt-1 ${warnText}`}>
+                                      G ↑: {m.local?.goalLine || "-"} / G ↓: {m.local?.goalDown || "-"}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-4 px-4 bg-sky-500/5 font-mono">
+                                  <span className="font-bold text-sky-500">Body: {m.online?.handicap || "-"}</span>
+                                  <span
+                                    className={`block text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}
+                                  >
+                                    အိမ် {m.online?.homeOdds || "-"} / ဧည့် {m.online?.awayOdds || "-"}
+                                  </span>
+                                  {(m.online?.goalLine || m.online?.goalDown || m.online?.overOdds || m.online?.underOdds) && (
+                                    <span className={`block text-xs mt-1 ${warnText}`}>
+                                      G: {m.online?.goalLine || "-"}
+                                      {(m.online?.overOdds || m.online?.underOdds) &&
+                                        ` (↑${m.online?.overOdds || "-"} / ↓${m.online?.underOdds || "-"})`}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-4 px-4">
+                                  {m.hasDiscrepancy ? (
+                                    <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${warnChip}`}>
+                                      {language === "mm" ? "ကြေးဟ" : "Discrepant"}
+                                    </span>
+                                  ) : (
+                                    <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${goodChip}`}>
+                                      {language === "mm" ? "တူညီ" : "Matched"}
+                                    </span>
+                                  )}
+                                </td>
+                                <td
+                                  className={`py-4 px-4 text-sm max-w-sm ${
+                                    isLight ? "text-slate-700" : "text-slate-200"
+                                  }`}
+                                >
+                                  {m.discrepancyNote || "-"}
+                                </td>
+                              </tr>
+                            ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 4: SAVED HISTORY */}
+          {activeTab === "history" && (
+            <div className="space-y-6 animate-fadeIn">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className={`font-bold text-base ${isLight ? "text-slate-900" : "text-white"}`}>
+                    {t("history")}
+                  </h2>
+                  <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                    {language === "mm"
+                      ? "ယခင်က သိမ်းဆည်းခဲ့သော မှတ်တမ်းဇယားများ"
+                      : "Previously saved comparison records"}
+                  </p>
+                </div>
+                {history.length > 0 && (
+                  <button
+                    onClick={clearHistory}
+                    className="h-btn px-btn-x rounded-btn bg-red-500/10 text-red-500 text-sm hover:bg-red-500/20 transition flex items-center gap-2 font-bold"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    {t("clearHistory")}
+                  </button>
+                )}
+              </div>
+
+              {historySearchText && (
+                <div
+                  className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2 text-sm ${
+                    isLight
+                      ? "bg-white border-slate-200 text-slate-700"
+                      : "bg-slate-900/60 border-slate-800 text-slate-300"
+                  }`}
+                >
+                  <span className="min-w-0 truncate">
+                    {language === "mm"
+                      ? `"${historyQuery}" နှင့် ကိုက်ညီသော မှတ်တမ်းများ`
+                      : `Records matching "${historyQuery}"`}
+                    <span className="ml-2 font-mono text-xs opacity-70">{visibleHistory.length}</span>
+                  </span>
+                  <button
+                    onClick={() => setHistoryQuery("")}
+                    className={`shrink-0 rounded-md px-2 py-1 text-xs font-bold transition ${
+                      isLight
+                        ? "text-emerald-700 hover:bg-emerald-50"
+                        : "text-emerald-400 hover:bg-emerald-500/10"
+                    }`}
+                  >
+                    {language === "mm" ? "ရှင်းမည်" : "Clear"}
+                  </button>
+                </div>
+              )}
+
+              {visibleHistory.length === 0 ? (
+                <div
+                  className={`text-center py-20 rounded-2xl border ${
+                    isLight ? "bg-white border-slate-200" : "bg-slate-900/40 border-slate-800"
+                  }`}
+                >
+                  <History className="w-12 h-12 text-slate-500 mx-auto mb-3" />
+                  <p className={`text-base font-medium ${isLight ? "text-slate-700" : "text-slate-300"}`}>
+                    {history.length === 0
+                      ? t("noHistory")
+                      : language === "mm"
+                      ? `"${historyQuery}" နှင့် ကိုက်ညီသော မှတ်တမ်း မတွေ့ပါ`
+                      : `No saved records match "${historyQuery}".`}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {visibleHistory.map((h) => (
+                    <div
+                      key={h.id}
+                      className={`border rounded-2xl p-6 shadow-md space-y-3 ${
+                        isLight ? "bg-white border-slate-200" : "bg-slate-900/70 border-slate-800"
+                      }`}
+                    >
+                      <div
+                        className={`flex items-center justify-between pb-3 border-b ${
+                          isLight ? "border-slate-200" : "border-slate-800"
+                        }`}
+                      >
+                        <div className="flex items-center gap-3.5">
+                          <span className={`font-mono text-sm ${goodText}`}>{h.date}</span>
+                          <span
+                            className={`px-3 py-1 rounded text-xs ${
+                              isLight ? "bg-slate-100 text-slate-700" : "bg-slate-800 text-slate-200"
+                            }`}
+                          >
+                            {h.count} {language === "mm" ? "ပွဲစဉ်" : "matches"}
+                          </span>
+                        </div>
+                        <button
+                          onClick={() => {
+                            setResult(h.result);
+                            setLocalScanned(h.localScanned || []);
+                            setOnlineScanned(h.onlineScanned || []);
+                            setActiveTab("compare");
+                          }}
+                          className={`px-4 py-2 rounded-xl ${isLight ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100" : "bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20"} text-sm font-medium`}
+                        >
+                          {t("viewTable")}
+                        </button>
+                      </div>
+                      <p className={`text-sm ${isLight ? "text-slate-700" : "text-slate-200"}`}>{h.summary}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 5: TEAM NAMES */}
+          {activeTab === "teamNames" && (
+            <div className="space-y-5 animate-fadeIn max-w-5xl mx-auto">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className={`font-bold text-base ${isLight ? "text-slate-900" : "text-white"}`}>
+                    {language === "mm" ? "အသင်းနာမည်များ" : "Team Names"}
+                  </h2>
+                  <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                    {language === "mm"
+                      ? "data/team-names.txt ကို Notepad မှာ ရိုးရိုးစာရင်းအဖြစ် ပြင်ပါ။ App က အတည်ပြုပြီးသား JSON မိတ္တူကိုသာ ဖတ်သည်။"
+                      : "Edit data/team-names.txt as a plain list in Notepad. The app reads only its validated JSON copy."}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void syncTeamNames(true)}
+                    disabled={registryLoading}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition disabled:opacity-60 disabled:cursor-wait"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${registryLoading ? "animate-spin" : ""}`} />
+                    {registryLoading
+                      ? language === "mm"
+                        ? "Sync လုပ်နေသည်…"
+                        : "Syncing…"
+                      : language === "mm"
+                      ? "ယခု Sync လုပ်"
+                      : "Sync now"}
+                  </button>
+                </div>
+              </div>
+
+              <section
+                className={`border rounded-2xl p-4 shadow-md space-y-4 ${
+                  isLight ? "bg-white border-slate-200" : "bg-slate-900/60 border-slate-800"
+                }`}
+              >
+                <div>
+                  <h3 className={`text-sm font-bold flex items-center gap-2 ${isLight ? "text-slate-900" : "text-white"}`}>
+                    <Sparkles className="w-4 h-4 text-emerald-500" />
+                    {language === "mm" ? "AI ဖြင့် အသင်းစာရင်း ပြုစုရန်" : "Build a team list with AI"}
+                  </h3>
+                  <p className={`mt-1 text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                    {language === "mm"
+                      ? "AI က အင်္ဂလိပ်အမည်နှင့် မြန်မာအမည်ကို အကြံပြုမည်။ သင်စစ်ဆေးပြင်ဆင်ပြီး အတည်ပြုမှသာ Google Sheet ထဲ သိမ်းမည်။"
+                      : "AI suggests English and Burmese names. Nothing is saved until you review, edit, and approve the list."}
+                  </p>
+                  <p className={`mt-1 text-[11px] ${isLight ? "text-amber-700" : "text-amber-400"}`}>
+                    {language === "mm"
+                      ? "Sheet ထဲ သိမ်းထားသောအမည်များကို ပွဲဖတ်စနစ်တွင် သုံးရန် team-names.json ထဲသို့ သီးခြားထည့်သွင်းပြီး ထုတ်ဝေရမည်။"
+                      : "Saving to the sheet does not update the matcher until the validated JSON registry is updated and deployed."}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_180px_auto] gap-2 items-end">
+                  <label className="space-y-1">
+                    <span className={`block text-xs font-semibold ${isLight ? "text-slate-700" : "text-slate-300"}`}>
+                      {language === "mm" ? "လိဂ်အမည်" : "League"}
+                    </span>
+                    <input
+                      value={teamListLeague}
+                      onChange={(event) => { setTeamListLeague(event.target.value); setTeamSaveMessage(null); }}
+                      placeholder={language === "mm" ? "ဥပမာ — အင်္ဂလန် ပရီမီယာလိဂ်" : "e.g. English Premier League"}
+                      maxLength={120}
+                      className={`w-full rounded-xl px-3 py-2.5 text-sm border focus:outline-none focus:ring-1 focus:ring-emerald-400 ${
+                        isLight ? "bg-white border-slate-300 text-slate-900" : "bg-slate-950 border-slate-700 text-slate-100"
+                      }`}
+                    />
+                  </label>
+                  <div className="space-y-1">
+                    <span className={`block text-xs font-semibold ${isLight ? "text-slate-700" : "text-slate-300"}`}>
+                      {language === "mm" ? "ရာသီ" : "Season"}
+                    </span>
+                    {/* The OS <select> arrow is not ours to size, so the list is
+                        drawn by hand: same 42px field, one 14px chevron centred
+                        in a 36px hit area. */}
+                    <div className="relative">
+                      <button
+                        type="button"
+                        aria-label={language === "mm" ? "ရာသီ ရွေးချယ်ရန်" : "Select season"}
+                        aria-expanded={teamSeasonMenuOpen}
+                        onClick={() => setTeamSeasonMenuOpen((open) => !open)}
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-sm text-left focus:outline-none focus:ring-1 focus:ring-emerald-400 ${
+                          isLight ? "bg-white border-slate-300 text-slate-900" : "bg-slate-950 border-slate-700 text-slate-100"
+                        }`}
+                      >
+                        <span className="tabular-nums">{teamListSeason}</span>
+                        <ChevronDown className={`w-3.5 h-3.5 shrink-0 text-slate-400 transition ${teamSeasonMenuOpen ? "rotate-180" : ""}`} />
+                      </button>
+                      {teamSeasonMenuOpen && (
+                        <>
+                          <div className="fixed inset-0 z-30" onClick={() => setTeamSeasonMenuOpen(false)} />
+                          <ul
+                            role="listbox"
+                            aria-label={language === "mm" ? "ရာသီများ" : "Seasons"}
+                            className={`team-season-menu absolute left-0 right-0 z-40 mt-1 max-h-56 overflow-y-auto rounded-xl border p-1 shadow-xl ${
+                              isLight ? "bg-white border-slate-200" : "bg-slate-900 border-slate-700"
+                            }`}
+                          >
+                            {TEAM_SEASON_OPTIONS.map((season) => {
+                              const active = season === teamListSeason;
+                              return (
+                                <li key={season}>
+                                  <button
+                                    type="button"
+                                    role="option"
+                                    aria-selected={active}
+                                    onClick={() => { setTeamListSeason(season); setTeamSeasonMenuOpen(false); setTeamSaveMessage(null); }}
+                                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-sm tabular-nums ${
+                                      active
+                                        ? isLight ? "bg-emerald-50 text-emerald-700 font-semibold" : "bg-emerald-500/15 text-emerald-300 font-semibold"
+                                        : isLight ? "text-slate-700 hover:bg-slate-100" : "text-slate-200 hover:bg-slate-800"
+                                    }`}
+                                  >
+                                    {season}
+                                    {season === DEFAULT_TEAM_SEASON && (
+                                      <span className={`text-[10px] uppercase tracking-wide ${isLight ? "text-slate-400" : "text-slate-500"}`}>
+                                        {language === "mm" ? "လက်ရှိ" : "current"}
+                                      </span>
+                                    )}
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => { setTeamGenerationError(null); void generateTeamSuggestions(); }}
+                    disabled={teamGenerationLoading || !teamListLeague.trim()}
+                    className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition disabled:opacity-50 disabled:cursor-wait"
+                  >
+                    <Sparkles className={`w-4 h-4 ${teamGenerationLoading ? "animate-pulse" : ""}`} />
+                    {teamGenerationLoading
+                      ? language === "mm" ? "စာရင်းပြုစုနေသည်…" : "Generating…"
+                      : language === "mm" ? "အမည်များ ထုတ်ရန်" : "Generate names"}
+                  </button>
+                </div>
+
+                {teamGenerationError && (
+                  <div className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "bg-red-50 border-red-200 text-red-700" : "bg-red-500/10 border-red-500/30 text-red-300"}`}>
+                    <p>{teamGenerationError}</p>
+                    {teamProviderInfo?.serverOpenRouterConfigured && (
+                      <button
+                        type="button"
+                        onClick={() => { setTeamGenerationError(null); window.setTimeout(() => void generateTeamSuggestions("openrouter"), 0); }}
+                        className="mt-1.5 text-xs font-bold underline underline-offset-2"
+                      >
+                        {language === "mm" ? "OpenRouter နဲ့ ထပ်စမ်းရန်" : "Try with OpenRouter"}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {teamSaveError && !teamSaveDialogOpen && (
+                  <p className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "bg-red-50 border-red-200 text-red-700" : "bg-red-500/10 border-red-500/30 text-red-300"}`}>
+                    {teamSaveError}
+                  </p>
+                )}
+                {teamSaveMessage && (
+                  <p className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "bg-emerald-50 border-emerald-200 text-emerald-800" : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"}`}>
+                    {teamSaveMessage}
+                  </p>
+                )}
+
+                {teamSuggestions.length > 0 && (
+                  <div className={`space-y-3 border-t pt-4 ${isLight ? "border-slate-200" : "border-slate-800"}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>
+                          {teamSuggestionsLeague} {teamSuggestionsSeason ? `· ${teamSuggestionsSeason}` : ""}
+                        </p>
+                        <p className={`text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                          {language === "mm"
+                            ? `${teamSuggestions.length} သင်း — အမည်တိုင်းကို စစ်ဆေးပါ။ ကွက်လပ်ကို နှိပ်ပြီး တိုက်ရိုက် ပြင်နိုင်သည်။`
+                            : `${teamSuggestions.length} teams — review every name. Click any line to edit it in place.`}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => { setTeamSaveMessage(null); setTeamSuggestions((current) => [...current, { name: "", burmese: "", aliases: [] }]); }}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold ${isLight ? "border-slate-300 text-slate-700 hover:bg-slate-100" : "border-slate-700 text-slate-200 hover:bg-slate-800"}`}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        {language === "mm" ? "အသင်းထည့်ရန်" : "Add team"}
+                      </button>
+                    </div>
+
+                    {/* A team is one quiet block — number, English name, Burmese
+                        name, then its other names as chips. The old four-input
+                        grid drew 80 boxes for a 20-team league and read as a
+                        spreadsheet, not a list. */}
+                    <div
+                      className={`team-draft-scroll max-h-[520px] overflow-y-auto rounded-2xl border ${
+                        isLight ? "border-slate-200 bg-white" : "border-slate-800 bg-slate-950/40"
+                      }`}
+                    >
+                      <ul className={isLight ? "divide-y divide-slate-100" : "divide-y divide-slate-800/80"}>
+                        {teamSuggestions.map((team, index) => (
+                          <li
+                            key={`suggestion-${index}`}
+                            className="group px-3 py-3 sm:px-4 transition-colors hover:bg-slate-500/[0.04]"
+                          >
+                            <div className="flex items-start gap-2">
+                              <span
+                                className={`mt-2 w-6 shrink-0 text-right text-[11px] font-mono tabular-nums ${
+                                  isLight ? "text-slate-400" : "text-slate-500"
+                                }`}
+                              >
+                                {index + 1}
+                              </span>
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <input
+                                  aria-label={language === "mm" ? `အသင်း ${index + 1} အင်္ဂလိပ်အမည်` : `Team ${index + 1} English name`}
+                                  value={team.name}
+                                  onChange={(event) => { setTeamSaveMessage(null); setTeamSuggestions((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, name: event.target.value } : item)); }}
+                                  maxLength={120}
+                                  placeholder={language === "mm" ? "အင်္ဂလိပ်အမည်" : "English name"}
+                                  className={`w-full min-w-0 rounded-md border border-transparent bg-transparent px-1.5 py-1 text-sm font-medium outline-none transition hover:border-slate-500/30 focus:border-emerald-400 focus:bg-transparent focus:ring-1 focus:ring-emerald-400/40 ${
+                                    isLight ? "text-slate-900 placeholder:text-slate-400" : "text-slate-100 placeholder:text-slate-600"
+                                  }`}
+                                />
+                                <input
+                                  aria-label={language === "mm" ? `အသင်း ${index + 1} မြန်မာအမည်` : `Team ${index + 1} Burmese name`}
+                                  value={team.burmese}
+                                  onChange={(event) => { setTeamSaveMessage(null); setTeamSuggestions((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, burmese: event.target.value } : item)); }}
+                                  maxLength={120}
+                                  placeholder={language === "mm" ? "မြန်မာအမည်" : "Burmese name"}
+                                  className={`w-full min-w-0 rounded-md border border-transparent bg-transparent px-1.5 py-1 text-[13px] outline-none transition hover:border-slate-500/30 focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400/40 ${
+                                    isLight ? "text-slate-600 placeholder:text-slate-400" : "text-slate-300 placeholder:text-slate-600"
+                                  }`}
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => { setTeamSaveMessage(null); setTeamSuggestions((current) => current.filter((_, itemIndex) => itemIndex !== index)); }}
+                                aria-label={language === "mm" ? "အသင်းကို ဖယ်ရှားရန်" : "Remove team"}
+                                className={`mt-1 shrink-0 rounded-md p-1.5 opacity-50 transition hover:opacity-100 group-hover:opacity-100 ${
+                                  isLight ? "text-slate-400 hover:bg-red-50 hover:text-red-600" : "text-slate-500 hover:bg-red-500/10 hover:text-red-400"
+                                }`}
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 pl-8">
+                              <span className={`text-[10px] uppercase tracking-wide ${isLight ? "text-slate-400" : "text-slate-500"}`}>
+                                {language === "mm" ? "အခြားအမည်" : "Also"}
+                              </span>
+                              {team.aliases.map((alias) => (
+                                <span
+                                  key={alias}
+                                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs ${
+                                    isLight ? "bg-amber-50 text-amber-800" : "bg-amber-500/10 text-amber-300"
+                                  }`}
+                                >
+                                  {alias}
+                                  <button
+                                    type="button"
+                                    onClick={() => { setTeamSaveMessage(null); setTeamSuggestions((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, aliases: item.aliases.filter((value) => value !== alias) } : item)); }}
+                                    aria-label={language === "mm" ? `${alias} ကို ဖယ်ရှားရန်` : `Remove ${alias}`}
+                                    className="opacity-60 transition hover:opacity-100"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </span>
+                              ))}
+                              <DraftAliasAdder
+                                isLight={isLight}
+                                language={language}
+                                taken={[team.name, team.burmese, ...team.aliases]}
+                                onAdd={(alias) => { setTeamSaveMessage(null); setTeamSuggestions((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, aliases: [...item.aliases, alias] } : item)); }}
+                              />
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className={`text-[11px] max-w-xl ${isLight ? "text-amber-700" : "text-amber-400"}`}>
+                        {language === "mm"
+                          ? "AI အမည်များ မှားနိုင်သည်။ မန်ယူ၊ မန်စီးတီးကဲ့သို့ ခေါ်ဝေါ်မှုကို အသင်းတစ်ခုစီ၏ “အခြားအမည်” နေရာတွင် + နှိပ်ပြီး ထည့်ပါ — စကန်ဖတ်ရာတွင် အဲဒီအမည်များပါ ကိုက်ညီစေမည်။"
+                          : "AI can be wrong. Add nicknames such as Man Utd or Man City under each team's “Also” line with + — scans will then match those spellings too."}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => { setTeamSaveError(null); setTeamSaveDialogOpen(true); }}
+                        disabled={!teamSuggestionsLeague.trim() || !teamSuggestions.length || teamSaveLoading || teamSaveFocused}
+                        className="flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-blue-600 hover:bg-blue-500 text-white transition disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <CheckCheck className="w-4 h-4" />
+                        {language === "mm" ? "စစ်ဆေးပြီး Sheet သိမ်းရန်" : "Review & save to Sheet"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {teamSaveDialogOpen && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="presentation">
+                  <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="team-save-title"
+                    className={`w-full max-w-md rounded-2xl border p-5 shadow-2xl space-y-4 ${isLight ? "bg-white border-slate-200" : "bg-slate-900 border-slate-700"}`}
+                  >
+                    <div>
+                      <h3 id="team-save-title" className={`font-bold ${isLight ? "text-slate-900" : "text-white"}`}>
+                        {language === "mm" ? "Google Sheet ထဲ သိမ်းရန် အတည်ပြုပါ" : "Confirm saving to Google Sheet"}
+                      </h3>
+                      <p className={`mt-1 text-sm ${isLight ? "text-slate-600" : "text-slate-300"}`}>
+                        {language === "mm"
+                          ? `${teamSuggestionsLeague} အတွက် အသင်း ${teamSuggestions.length} သင်းကို အင်္ဂလိပ်အမည်များနှင့် မြန်မာအမည်များအဖြစ် သိမ်းပါမည်။${
+                              effectiveTeamSaveMode === "auto" ? " ဆက်လုပ်ရန် အတည်ပြုချက်ကို နှိပ်ပါ။" : " ဆက်လုပ်ရန် သင့်အတည်ပြုသော့ကို ထည့်ပါ။"
+                            }`
+                          : `Save ${teamSuggestions.length} teams for ${teamSuggestionsLeague}, including English and Burmese names.${
+                              effectiveTeamSaveMode === "auto" ? " Press confirm to continue." : " Enter your approval key to continue."
+                            }`}
+                      </p>
+                      {effectiveTeamSaveMode === "auto" ? (
+                        <p className={`mt-1.5 text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                          {language === "mm"
+                            ? "သင့်ဆာဗာက သိမ်းပေးပါမည် — သော့ ရိုက်ထည့်ရန် မလိုပါ။"
+                            : "Your server writes it for you — no key to type."}
+                        </p>
+                      ) : (
+                        <p className={`mt-1.5 text-xs ${isLight ? "text-amber-700" : "text-amber-400"}`}>
+                          {language === "mm"
+                            ? "ဒီသော့က AI key မဟုတ်ပါ။ ဆာဗာ၏ TEAM_SHEETS_WRITE_TOKEN နှင့် Apps Script Script Properties ထဲက တူညီသောတန်ဖိုးကို ရိုက်ထည့်ပါ။ သော့မထည့်ဘဲ သိမ်းချင်ရင် အောက်က “သော့မပါဘဲ သိမ်းမည်” ကို ရွေးပါ။"
+                            : "This is not your AI key. Type the same value as the server's TEAM_SHEETS_WRITE_TOKEN and the Apps Script Script Property. To save without a key, choose “Save without a key” below."}
+                        </p>
+                      )}
+                    </div>
+                    {/* The key prompt is a fallback, not the norm: a sheet the
+                        server owns needs no input, and a saved unlock needs no
+                        input either. Only show the chooser when there is a key
+                        to type. */}
+                    {effectiveTeamSaveMode !== "auto" && (
+                      <>
+                        <div className="flex flex-wrap items-center gap-1.5 -mt-1">
+                          <span className={`text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                            {language === "mm" ? "အတည်ပြုနည်း" : "Approval mode"}
+                          </span>
+                          {(["key", "open"] as const).map((mode) => (
+                            <button
+                              key={mode}
+                              type="button"
+                              onClick={() => changeTeamSaveMode(mode)}
+                              className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                                effectiveTeamSaveMode === mode
+                                  ? isLight
+                                    ? "border-blue-500 bg-blue-50 text-blue-700"
+                                    : "border-blue-400/60 bg-blue-500/15 text-blue-300"
+                                  : isLight
+                                  ? "border-slate-300 text-slate-600 hover:bg-slate-100"
+                                  : "border-slate-700 text-slate-300 hover:bg-slate-800"
+                              }`}
+                            >
+                              {mode === "key"
+                                ? language === "mm" ? "သော့နှင့်" : "With key"
+                                : language === "mm" ? "သော့မပါဘဲ သိမ်းမည်" : "Save without a key"}
+                            </button>
+                          ))}
+                        </div>
+                        {effectiveTeamSaveMode === "open" ? (
+                          <p className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "border-amber-300 bg-amber-50 text-amber-800" : "border-amber-500/30 bg-amber-500/10 text-amber-300"}`}>
+                            {language === "mm"
+                              ? "သော့မပါဘဲ သိမ်းလျှင် သင့် Web App လိပ်စာကို သိသူတိုင်း ဒီ Sheet ထဲ အသင်းစာရင်း ရေးနိုင်ပါမည်။ ကိုယ်ပိုင်စက်/ကိုယ်ပိုင် Sheet အတွက်သာ သုံးပါ။"
+                              : "Without a key, anyone who knows your Web App URL can write team names into this sheet. Use this only on your own machine and your own sheet."}
+                          </p>
+                        ) : (
+                          <label className="block space-y-1.5">
+                            <span className={`text-xs font-semibold ${isLight ? "text-slate-700" : "text-slate-300"}`}>
+                              {language === "mm" ? "လျှို့ဝှက်အတည်ပြုသော့" : "Private approval key"}
+                            </span>
+                            <input
+                              type="password"
+                              autoComplete="off"
+                              value={teamSaveToken}
+                              onChange={(event) => setTeamSaveToken(event.target.value)}
+                              onKeyDown={(event) => { if (event.key === "Enter" && !teamSaveLoading) void saveApprovedTeamSuggestions(); }}
+                              className={`w-full rounded-xl px-3 py-2.5 text-sm border focus:outline-none focus:ring-1 focus:ring-blue-400 ${isLight ? "bg-white border-slate-300 text-slate-900" : "bg-slate-950 border-slate-700 text-slate-100"}`}
+                            />
+                          </label>
+                        )}
+                      </>
+                    )}
+                    {teamSaveError && <p className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "bg-red-50 border-red-200 text-red-700" : "bg-red-500/10 border-red-500/30 text-red-300"}`}>{teamSaveError}</p>}
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => { setTeamSaveDialogOpen(false); setTeamSaveToken(""); setTeamSaveError(null); }}
+                        disabled={teamSaveLoading}
+                        className={`rounded-xl px-3.5 py-2 text-sm font-semibold border ${isLight ? "border-slate-300 text-slate-700 hover:bg-slate-100" : "border-slate-700 text-slate-200 hover:bg-slate-800"}`}
+                      >
+                        {language === "mm" ? "မသိမ်းတော့ပါ" : "Cancel"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void saveApprovedTeamSuggestions()}
+                        disabled={teamSaveLoading || teamSaveFocused}
+                        className="rounded-xl px-3.5 py-2 text-sm font-bold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
+                      >
+                        {teamSaveLoading
+                          ? language === "mm" ? "သိမ်းနေသည်…" : "Saving…"
+                          : language === "mm" ? "အတည်ပြုပြီး သိမ်းမည်" : "Approve & save"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ── Registry status ─────────────────────────────────────
+                  One card answers "which copy am I using, and is it healthy?".
+                  Errors from the API are shown verbatim: the validator's line
+                  numbers point straight at the broken JSON. */}
+              <div
+                className={`border rounded-2xl p-4 shadow-md space-y-3 ${
+                  isLight ? "bg-white border-slate-200" : "bg-slate-900/60 border-slate-800"
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border font-medium ${
+                      registryMeta.stale || registryError
+                        ? warnChip
+                        : registryMeta.sha
+                        ? goodChip
+                        : isLight
+                        ? "bg-slate-100 text-slate-600 border-slate-300"
+                        : "bg-slate-800 text-slate-400 border-slate-700"
+                    }`}
+                  >
+                    {registryMeta.stale || registryError ? (
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                    ) : (
+                      <CheckCheck className="w-3.5 h-3.5" />
+                    )}
+                    {registryMeta.stale
+                      ? language === "mm"
+                        ? "မိတ္တူဟောင်း"
+                        : "Stale copy"
+                      : registryError && registryMeta.sha
+                      ? language === "mm"
+                        ? "Sync မရ"
+                        : "Sync failed"
+                      : registryError
+                      ? language === "mm"
+                        ? "မရသေးပါ"
+                        : "Not synced"
+                      : registryMeta.sha
+                      ? language === "mm"
+                        ? "စစ်ပြီး"
+                        : "Validated"
+                      : language === "mm"
+                      ? "မရသေးပါ"
+                      : "Not synced"}
+                  </span>
+                  <span className={`text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                    {language === "mm" ? "စာရင်းနောက်ဆုံးပြင်ရက်" : "Registry date"}: {registryMeta.updatedAt || "—"}
+                  </span>
+                  <span className={`text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                    {language === "mm" ? "နောက်ဆုံး sync" : "Last sync"}: {formatSyncTime(registryMeta.syncedAt)}
+                  </span>
+                  <span className={`text-xs font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                    {leagueTeams.length}L · {leagueTeams.reduce((sum, group) => sum + group.teams.length, 0)}T
+                  </span>
+                  {registryMeta.sha && (
+                    <span
+                      title={registryMeta.sha}
+                      className={`text-[11px] font-mono ${isLight ? "text-slate-400" : "text-slate-500"}`}
+                    >
+                      {registryMeta.sha.slice(0, 7)}
+                    </span>
+                  )}
+                  {registryMeta.source === "bundled" && (
+                    <span className={`text-[11px] ${isLight ? "text-amber-700" : "text-amber-400"}`}>
+                      {language === "mm" ? "bundled snapshot" : "bundled snapshot"}
+                    </span>
+                  )}
+                </div>
+
+                {registryMeta.warnings.length > 0 && (
+                  <div className={`text-xs space-y-1 ${isLight ? "text-amber-800" : "text-amber-400"}`}>
+                    {registryMeta.warnings.map((warning) => (
+                      <p key={warning}>{warning}</p>
+                    ))}
+                  </div>
+                )}
+
+                {(registryError || registryMeta.errors.length > 0) && (
+                  <div
+                    className={`rounded-xl border p-3 text-xs space-y-1 ${
+                      isLight
+                        ? "border-red-200 bg-red-50 text-red-700"
+                        : "border-red-500/30 bg-red-500/10 text-red-300"
+                    }`}
+                  >
+                    <p className="font-bold">
+                      {language === "mm"
+                        ? "Registry ကို မဖတ်နိုင်ပါ — အောက်က error ကို ပြင်ပါ"
+                        : "Registry could not be read — fix the errors below"}
+                    </p>
+                    {(registryError ? [registryError] : registryMeta.errors).map((line, index) => (
+                      <p key={`${index}-${line.slice(0, 24)}`} className="font-mono whitespace-pre-wrap break-words">
+                        {line}
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                {leagueTeams.length === 0 && !registryError && (
+                  <p className={`text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                    {language === "mm"
+                      ? "data/team-names.txt ထဲ အသင်းနာမည်ထည့် → npm run teams:compile → စစ်ပြီး deploy လုပ်ပါ။"
+                      : "Add names to data/team-names.txt → run npm run teams:compile → validate and deploy."}
+                  </p>
+                )}
+              </div>
+
+              {/* ── Missing teams report ───────────────────────────────
+                  This replaces the old "Import from scans" button. Scans no
+                  longer write names; they only reveal which spellings are
+                  still absent from the registry. */}
+              <div
+                className={`border rounded-2xl shadow-md ${
+                  isLight ? "bg-white border-slate-200" : "bg-slate-900/60 border-slate-800"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                  <div>
+                    <h3 className={`text-sm font-bold flex items-center gap-2 ${isLight ? "text-slate-900" : "text-white"}`}>
+                      <ShieldAlert className={`w-4 h-4 ${missingTeams.length ? warnText : goodText}`} />
+                      {language === "mm" ? "Registry ထဲ မပါသေးသော အသင်းများ" : "Missing teams"}
+                      <span
+                        className={`text-xs px-2 py-0.5 rounded-full font-mono ${
+                          isLight ? "bg-slate-200 text-slate-600" : "bg-slate-800 text-slate-400"
+                        }`}
+                      >
+                        {missingTeams.length}
+                      </span>
+                    </h3>
+                    <p className={`text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                      {language === "mm"
+                        ? "Scan မှာ registry ထဲမပါသေးတဲ့ နာမည်တွေပါ။ အောက်က TXT စာရင်းကို ကူးပြီး data/team-names.txt ထဲ ထည့်ပါ။"
+                        : "Names missing from the registry. Copy the TXT list below into data/team-names.txt."}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyMissingTeams()}
+                    disabled={!missingTeams.length}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                      isLight
+                        ? "border-slate-300 text-slate-700 hover:bg-slate-100"
+                        : "border-slate-700 text-slate-200 hover:bg-slate-800"
+                    }`}
+                  >
+                    {copiedMissing ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedMissing
+                      ? language === "mm"
+                        ? "Copy ကူးပြီး"
+                        : "Copied"
+                      : language === "mm"
+                      ? "TXT စာရင်းကူးရန်"
+                      : "Copy TXT list"}
+                  </button>
+                </div>
+                {missingTeams.length > 0 && (
+                  <div
+                    className={`border-t divide-y max-h-72 overflow-auto ${
+                      isLight ? "border-slate-200 divide-slate-100" : "border-slate-800 divide-slate-800/70"
+                    }`}
+                  >
+                    {missingByLeague.map((group) => (
+                      <div key={group.league} className="px-4 py-2.5 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`text-xs font-bold ${isLight ? "text-slate-800" : "text-slate-200"}`}>
+                            {group.league}
+                          </span>
+                          {!group.leagueKnown && (
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded-full border ${warnChip}`}>
+                              {language === "mm" ? "လိဂ်အသစ်" : "new league"}
+                            </span>
+                          )}
+                          <span className={`text-[11px] font-mono ${isLight ? "text-slate-400" : "text-slate-500"}`}>
+                            {group.teams.length}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {group.teams.map((team) => (
+                            <span
+                              key={team.name}
+                              className={`text-xs px-2 py-0.5 rounded-full ${
+                                isLight ? "bg-slate-100 text-slate-700" : "bg-slate-800 text-slate-300"
+                              }`}
+                            >
+                              {team.name}
+                              {team.count > 1 && (
+                                <span className={isLight ? "text-slate-400" : "text-slate-500"}> ×{team.count}</span>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* ── Search + view switch ────────────────────────────────
+                  Searching reaches every league at once, so a name can be
+                  found without opening each league in turn. The view switch
+                  trades row density (list) for scannable tiles (grid). */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[220px]">
+                  <Search
+                    className={`absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none ${
+                      isLight ? "text-slate-400" : "text-slate-500"
+                    }`}
+                  />
+                  <input
+                    type="text"
+                    value={teamSearch}
+                    onChange={(e) => setTeamSearch(e.target.value)}
+                    placeholder={
+                      language === "mm" ? "အသင်းနာမည် / alias ရှာရန်" : "Search team or alias"
+                    }
+                    className={`w-full text-sm rounded-xl pl-9 pr-9 py-2 border focus:outline-none focus:ring-1 focus:ring-emerald-400 ${
+                      isLight
+                        ? "bg-white border-slate-300 text-slate-900"
+                        : "bg-slate-950 border-slate-700 text-slate-100"
+                    }`}
+                  />
+                  {teamSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setTeamSearch("")}
+                      title={language === "mm" ? "ရှာဖွေမှု ရှင်းရန်" : "Clear search"}
+                      className={`absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg transition ${
+                        isLight ? "text-slate-400 hover:bg-slate-100" : "text-slate-500 hover:bg-slate-800"
+                      }`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {teamSearch && (
+                  <span className={`text-xs font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                    {searchHitCount} {language === "mm" ? "ခု တွေ့သည်" : "found"}
+                  </span>
+                )}
+
+                <div
+                  className={`flex items-center rounded-xl border p-1 ${
+                    isLight ? "border-slate-300 bg-white" : "border-slate-700 bg-slate-950"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => changeTeamView("list")}
+                    title={language === "mm" ? "စာရင်းပုံစံ" : "List view"}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                      teamViewMode === "list"
+                        ? "bg-emerald-500 text-slate-950"
+                        : isLight
+                        ? "text-slate-600 hover:bg-slate-100"
+                        : "text-slate-300 hover:bg-slate-800"
+                    }`}
+                  >
+                    <List className="w-3.5 h-3.5" />
+                    {language === "mm" ? "စာရင်း" : "List"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => changeTeamView("grid")}
+                    title={language === "mm" ? "ဇယားကွက်ပုံစံ" : "Grid view"}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                      teamViewMode === "grid"
+                        ? "bg-emerald-500 text-slate-950"
+                        : isLight
+                        ? "text-slate-600 hover:bg-slate-100"
+                        : "text-slate-300 hover:bg-slate-800"
+                    }`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    {language === "mm" ? "ဇယားကွက်" : "Grid"}
+                  </button>
+                </div>
+              </div>
+
+              {/* ── League picker / breadcrumb ─────────────────────────── */}
+              {!activeTeamLeague && teamSearchText && filteredLeagueGroups.length > 0 ? (
+                /* A search is running and no league is open: show the hits
+                   themselves, grouped per league, so the answer is one screen
+                   away instead of "pick a league, possibly the wrong one". */
+                <div className="space-y-4">
+                  {filteredLeagueGroups.map((group) => (
+                    <div
+                      key={group.league}
+                      className={`border rounded-2xl p-4 space-y-2 shadow-md ${
+                        isLight ? "bg-white border-slate-200" : "bg-slate-900/60 border-slate-800"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`flex items-center gap-2 text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>
+                          <Trophy className={`w-4 h-4 ${warnText}`} />
+                          {group.league}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTeamLeague(group.league)}
+                          className={`flex items-center gap-1 text-xs font-medium transition ${
+                            isLight ? "text-emerald-700 hover:text-emerald-900" : "text-emerald-400 hover:text-emerald-300"
+                          }`}
+                        >
+                          {language === "mm" ? "အားလုံး ဖွင့်" : "Open all"}
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div key={teamViewMode} className="fade-swap grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2">
+                        {group.teams.map((team, index) => (
+                          <TeamDisplay
+                            key={`${team.name}-${index}`}
+                            team={team}
+                            index={index}
+                            league={group.league}
+                            isLight={isLight}
+                            language={language}
+                            view="grid"
+                            showLeague={false}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : !activeTeamLeague ? (
+                <div
+                  className={`border rounded-2xl p-4 shadow-md ${
+                    teamViewMode === "list" ? "space-y-2" : ""
+                  } ${isLight ? "bg-white border-slate-200" : "bg-slate-900/60 border-slate-800"}`}
+                >
+                  {/* The league list on its own step follows the same List /
+                      Grid switch as the teams inside a league, so one control
+                      governs the whole page instead of half of it. */}
+                  <div
+                    key={teamViewMode}
+                    className={`fade-swap ${
+                      teamViewMode === "grid"
+                        ? "grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2"
+                        : "space-y-2"
+                    }`}
+                  >
+                  {leagueTeams.length === 0 ? (
+                    <p className={`text-sm py-8 text-center ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                      {language === "mm" ? "အသင်းနာမည် မရှိသေးပါ။" : "No team names yet."}
+                    </p>
+                  ) : filteredLeagueGroups.length === 0 ? (
+                    <p className={`text-sm py-8 text-center ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                      {language === "mm"
+                        ? `"${teamSearch}" နှင့် ကိုက်ညီသော အသင်းနာမည် မတွေ့ပါ။`
+                        : `No team matches "${teamSearch}".`}
+                    </p>
+                  ) : (
+                    filteredLeagueGroups.map((group) => (
+                      <button
+                        key={group.league}
+                        type="button"
+                        onClick={() => setActiveTeamLeague(group.league)}
+                        className={`flex items-center justify-between text-sm font-medium transition ${
+                          teamViewMode === "grid"
+                            ? // Tiles: league name over its team count, centred,
+                              // so the card is readable on its own.
+                              "flex-col items-center justify-center gap-1.5 px-3 py-4 rounded-xl border text-center h-full"
+                            : "w-full px-4 py-3 rounded-xl"
+                        } ${
+                          isLight
+                            ? `hover:bg-slate-100 text-slate-800 ${teamViewMode === "grid" ? "border-slate-200" : ""}`
+                            : `hover:bg-slate-800/80 text-slate-100 ${teamViewMode === "grid" ? "border-slate-800" : ""}`
+                        }`}
+                      >
+                        <span className={`flex items-center gap-3 ${teamViewMode === "grid" ? "flex-col gap-1.5" : "min-w-0"}`}>
+                          <Trophy className={`w-4 h-4 shrink-0 ${warnText}`} />
+                          <span className={teamViewMode === "grid" ? "break-words" : "truncate"}>{group.league}</span>
+                        </span>
+                        <span className="flex items-center gap-2 shrink-0">
+                          {/* while searching, the badge shows how many of this
+                              league's teams matched, not its full roster */}
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-xs font-mono ${
+                              isLight ? "bg-slate-200 text-slate-600" : "bg-slate-800 text-slate-400"
+                            }`}
+                          >
+                            {teamSearch
+                              ? `${group.teams.length}/${
+                                  leagueTeams.find((g) => g.league === group.league)?.teams.length ?? 0
+                                }`
+                              : group.teams.length}
+                          </span>
+                          {teamViewMode === "list" && <ChevronRight className="w-4 h-4 opacity-50" />}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {/* open league header */}
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 border rounded-2xl px-4 py-3 shadow-md ${
+                      isLight ? "bg-white border-slate-200" : "bg-slate-900/60 border-slate-800"
+                    }`}
+                  >
+                    <div className="flex items-center gap-8.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTeamLeague("")}
+                        className={`flex items-center gap-1.5 text-sm font-medium transition ${
+                          isLight ? "text-slate-500 hover:text-slate-800" : "text-slate-400 hover:text-slate-100"
+                        }`}
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                        {language === "mm" ? "League များ" : "Leagues"}
+                      </button>
+                      <span className={`flex items-center gap-2 text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>
+                        <Trophy className={`w-4 h-4 ${warnText}`} />
+                        {activeTeamLeague}
+                      </span>
+                      <span className={`text-xs ${isLight ? "text-slate-400" : "text-slate-500"}`}>
+                        {activeTeams().length} {language === "mm" ? "သင်း" : "teams"}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`border rounded-2xl p-5 space-y-4 shadow-md ${
+                      isLight ? "bg-white border-slate-200" : "bg-slate-900/60 border-slate-800"
+                    }`}
+                  >
+                    <p className={`text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                      {language === "mm"
+                        ? "ဒီစာရင်းကို data/team-names.txt မှ ထုတ်ပေးသည်။ Notepad မှာ ပြင်ပြီး teams:compile လုပ်ပါ။"
+                        : "This list is generated from data/team-names.txt. Edit it in Notepad, then run teams:compile."}
+                    </p>
+
+                    {activeTeams().length === 0 ? (
+                      <p className={`text-sm py-6 text-center ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                        {language === "mm"
+                          ? "ဤ League အတွက် အသင်းနာမည် မရှိသေးပါ။"
+                          : "No team names in this league yet."}
+                      </p>
+                    ) : filteredLeagueGroups[0]?.teams.length === 0 ? (
+                      <p className={`text-sm py-6 text-center ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                        {language === "mm"
+                          ? `"${teamSearch}" နှင့် ကိုက်ညီသော အသင်းနာမည် မတွေ့ပါ။`
+                          : `No team matches "${teamSearch}".`}
+                      </p>
+                    ) : (
+                      // List = one full-width row per team; Grid = tiles, two or
+                      // three to a row, so a long roster is scanned by eye
+                      // instead of read line by line.
+                      <div
+                        key={teamViewMode}
+                        className={`fade-swap ${
+                          teamViewMode === "grid" ? "grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2" : "space-y-2"
+                        }`}
+                      >
+                        {filteredLeagueGroups[0].teams.map((team, index) => (
+                          <TeamDisplay
+                            key={`${team.name}-${index}`}
+                            team={team}
+                            index={index}
+                            league={activeTeamLeague}
+                            isLight={isLight}
+                            language={language}
+                            view={teamViewMode}
+                            showLeague={false}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+
+          {activeTab === "settings" && (
+            <div className="space-y-6 animate-fadeIn max-w-2xl mx-auto">
+              <div>
+                <h2 className={`font-bold text-base ${isLight ? "text-slate-900" : "text-white"}`}>
+                  {t("settings")}
+                </h2>
+                <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                  {language === "mm"
+                    ? "API Key၊ ဘာသာစကားနှင့် Theme ပြင်ဆင်ရန်"
+                    : "Configure API keys, language, and theme"}
+                </p>
+              </div>
+
+              <div
+                className={`border rounded-2xl p-6 space-y-6 shadow-md ${
+                  isLight ? "bg-white border-slate-200" : "bg-slate-900/60 border-slate-800"
+                }`}
+              >
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className={`text-sm font-bold flex items-center gap-2 ${goodText}`}>
+                      <Key className="w-4 h-4" />
+                      AI API Provider & Key
+                    </h3>
+                    {hasUnsavedApiChanges && (
+                      <span className={`text-xs px-2.5 py-0.5 rounded-full font-medium border ${warnChip}`}>
+                        {language === "mm" ? "မသိမ်းရသေးပါ" : "Unsaved changes"}
+                      </span>
+                    )}
+                  </div>
+
+                  <div>
+                    <label
+                      className={`block text-sm font-medium mb-2 ${
+                        isLight ? "text-slate-700" : "text-slate-300"
+                      }`}
+                    >
+                      {t("apiProviderLabel")}
+                    </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftApiProvider("gemini");
+                          setTestResult(null);
+                        }}
+                        className={`p-3.5 rounded-xl border text-sm font-semibold flex items-center justify-center gap-2.5 transition ${
+                          draftApiProvider === "gemini"
+                            ? isLight ? "bg-emerald-50 border-emerald-400 text-emerald-700" : "bg-emerald-500/15 border-emerald-500 text-emerald-500"
+                            : isLight
+                            ? "bg-slate-100 border-slate-200 text-slate-700"
+                            : "bg-slate-800 border-slate-700 text-slate-300"
+                        }`}
+                      >
+                        <Sparkles className="w-4 h-4" />
+                        Google Gemini
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftApiProvider("openrouter");
+                          setTestResult(null);
+                        }}
+                        className={`p-3.5 rounded-xl border text-sm font-semibold flex items-center justify-center gap-2.5 transition ${
+                          draftApiProvider === "openrouter"
+                            ? isLight ? "bg-emerald-50 border-emerald-400 text-emerald-700" : "bg-emerald-500/15 border-emerald-500 text-emerald-500"
+                            : isLight
+                            ? "bg-slate-100 border-slate-200 text-slate-700"
+                            : "bg-slate-800 border-slate-700 text-slate-300"
+                        }`}
+                      >
+                        <Globe className="w-4 h-4" />
+                        OpenRouter / Custom
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      className={`block text-sm font-medium mb-1.5 ${
+                        isLight ? "text-slate-700" : "text-slate-300"
+                      }`}
+                    >
+                      {t("customApiKeyLabel")} ({draftApiProvider === "openrouter" ? "OpenRouter Key" : "Gemini Key"})
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showApiKey ? "text" : "password"}
+                        value={draftApiKey}
+                        onChange={(e) => {
+                          setDraftApiKey(e.target.value);
+                          setTestResult(null);
+                        }}
+                        placeholder={
+                          draftApiProvider === "openrouter"
+                            ? "sk-or-... (blank = server .env, if enabled)"
+                            : "AIza... (blank = server .env, if enabled)"
+                        }
+                        className={`w-full rounded-xl p-3.5 pr-20 text-sm border transition ${
+                          isLight
+                            ? "bg-slate-50 border-slate-200 text-slate-900"
+                            : "bg-slate-950 border-slate-800 text-slate-100 focus:border-emerald-500"
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowApiKey(!showApiKey)}
+                        className={`absolute right-2.5 top-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg text-xs font-medium ${
+                          isLight
+                            ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
+                            : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                        }`}
+                      >
+                        {showApiKey ? (language === "mm" ? "ဖျောက်" : "Hide") : language === "mm" ? "ပြ" : "Show"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <label
+                    className={`flex items-start gap-2.5 cursor-pointer select-none rounded-xl border p-3 ${
+                      isLight ? "border-slate-200 bg-slate-50" : "border-slate-800 bg-slate-950/40"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={draftRememberApiKey}
+                      onChange={(e) => setDraftRememberApiKey(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-emerald-500"
+                    />
+                    <span>
+                      <span
+                        className={`block text-xs font-semibold ${
+                          isLight ? "text-slate-800" : "text-slate-100"
+                        }`}
+                      >
+                        {language === "mm"
+                          ? "ဤစက်ပစ္စည်းတွင် API Key ကို မှတ်ထားမည်"
+                          : "Remember the API key on this device"}
+                      </span>
+                      <span
+                        className={`block mt-0.5 text-[11px] leading-relaxed ${
+                          isLight ? "text-slate-500" : "text-slate-400"
+                        }`}
+                      >
+                        {language === "mm"
+                          ? "မရွေးထားလျှင် Key ကို ဤ Tab ပိတ်သည်အထိသာ သိမ်းထားမည်။ ရွေးထားလျှင် localStorage ထဲ ရေးသိမ်းမည်။"
+                          : "Off = the key lives only until this tab closes (sessionStorage). On = it is written to localStorage."}
+                      </span>
+                    </span>
+                  </label>
+
+                  {draftApiProvider === "openrouter" && (
+                    <div className="space-y-4 pt-1">
+                      <div>
+                        <label
+                          className={`block text-sm font-medium mb-1.5 ${
+                            isLight ? "text-slate-700" : "text-slate-300"
+                          }`}
+                        >
+                          {language === "mm"
+                            ? "OpenRouter / Custom Endpoint URL"
+                            : "OpenRouter / Custom Endpoint URL"}
+                        </label>
+                        <input
+                          type="url"
+                          value={draftOpenRouterEndpoint}
+                          onChange={(e) => {
+                            setDraftOpenRouterEndpoint(e.target.value);
+                            setTestResult(null);
+                          }}
+                          placeholder="https://openrouter.ai/api/v1/chat/completions"
+                          className={`w-full rounded-xl p-3.5 text-sm border font-mono transition ${
+                            isLight
+                              ? "bg-slate-50 border-slate-200 text-slate-900"
+                              : "bg-slate-950 border-slate-800 text-slate-100 focus:border-emerald-500"
+                          }`}
+                        />
+                        <p className={`mt-1 text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                          {language === "mm"
+                            ? "Default: https://openrouter.ai/api/v1/chat/completions (တခြား OpenAI-compatible URL လည်း ထည့်နိုင်သည်)"
+                            : "Default: https://openrouter.ai/api/v1/chat/completions (supports OpenAI-compatible endpoints)"}
+                        </p>
+                      </div>
+
+                      <div>
+                        <label
+                          className={`block text-sm font-medium mb-1.5 ${
+                            isLight ? "text-slate-700" : "text-slate-300"
+                          }`}
+                        >
+                          Model ID
+                        </label>
+                        <input
+                          type="text"
+                          value={draftOpenRouterModel}
+                          onChange={(e) => {
+                            setDraftOpenRouterModel(e.target.value);
+                            setTestResult(null);
+                          }}
+                          placeholder={DEFAULT_OPENROUTER_MODEL}
+                          className={`w-full rounded-xl p-3.5 text-sm border font-mono transition ${
+                            isLight
+                              ? "bg-slate-50 border-slate-200 text-slate-900"
+                              : "bg-slate-950 border-slate-800 text-slate-100 focus:border-emerald-500"
+                          }`}
+                        />
+                        <p className={`mt-1 text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                          {language === "mm"
+                            ? "ဥပမာ: google/gemini-3.8-flash, openai/gpt-4o-mini, anthropic/claude-sonnet-4.6 — Scan အတွက် (image) အမှတ်အသားပါသော model ရွေးပါ"
+                            : "e.g. google/gemini-3.8-flash, openai/gpt-4o-mini, anthropic/claude-sonnet-4.6 — pick a model marked (image) for scanning"}
+                        </p>
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={handleLoadOpenRouterModels}
+                            disabled={modelsLoading}
+                            className={`h-btn px-btn-x rounded-btn text-sm font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed ${
+                              isLight
+                                ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
+                                : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                            }`}
+                          >
+                            {modelsLoading
+                              ? language === "mm" ? "ဖတ်နေသည်..." : "Loading..."
+                              : language === "mm" ? "Model စာရင်း ဖတ်မည်" : "Load available models"}
+                          </button>
+                          {openRouterModels.length > 0 && modelPickerOpen && (
+                            <div
+                              className={`basis-full rounded-xl border overflow-hidden ${
+                                isLight ? "bg-slate-50 border-slate-200" : "bg-slate-950 border-slate-800"
+                              }`}
+                            >
+                              <div className={`relative p-2 border-b ${isLight ? "border-slate-200" : "border-slate-800"}`}>
+                                <Search className="absolute left-5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+                                <input
+                                  type="text"
+                                  value={modelSearch}
+                                  onChange={(e) => setModelSearch(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      // Quick-pick: Enter in the search box saves
+                                      // the first matching model, so the user does
+                                      // not have to scroll and click a row first.
+                                      // Read the live input value instead of the
+                                      // memo so a fast keypress cannot save a
+                                      // result from the previous query.
+                                      const query = e.currentTarget.value.trim().toLowerCase();
+                                      const firstMatch = query
+                                        ? openRouterModels.find(
+                                            (m) =>
+                                              m.id.toLowerCase().includes(query) ||
+                                              m.name.toLowerCase().includes(query)
+                                          )
+                                        : undefined;
+                                      handleSaveApiSettings(firstMatch?.id);
+                                    }
+                                  }}
+                                  placeholder={language === "mm" ? "Model ရှာရန်..." : "Search models..."}
+                                  className={`w-full rounded-lg pl-9 pr-3 py-2 text-sm border font-mono outline-none ${
+                                    isLight
+                                      ? "bg-white border-slate-200 text-slate-900"
+                                      : "bg-slate-900 border-slate-800 text-slate-100"
+                                  }`}
+                                />
+                              </div>
+                              <div className="model-picker-list max-h-60 overflow-y-auto p-1">
+                                {filteredOpenRouterModels.length === 0 ? (
+                                  <p className="px-3 py-2 text-sm text-slate-400">
+                                    {language === "mm" ? "ရှာတွေ့သော Model မရှိပါ" : "No models found"}
+                                  </p>
+                                ) : (
+                                  filteredOpenRouterModels.map((m) => {
+                                    const selected = m.id === draftOpenRouterModel;
+                                    return (
+                                      <button
+                                        key={m.id}
+                                        type="button"
+                                        title={m.name}
+                                        onClick={(e) => {
+                                          setDraftOpenRouterModel(m.id);
+                                          setTestResult(null);
+                                          // Keep Enter working on the row the
+                                          // user just clicked, even in browsers
+                                          // that do not focus buttons on click.
+                                          e.currentTarget.focus();
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Enter") {
+                                            e.preventDefault();
+                                            setDraftOpenRouterModel(m.id);
+                                            setTestResult(null);
+                                            handleSaveApiSettings(m.id);
+                                          }
+                                        }}
+                                        className={`w-full flex items-center justify-between gap-2 text-left px-3 py-2 rounded-lg text-sm font-mono transition ${
+                                          selected
+                                            ? isLight
+                                              ? "bg-emerald-100 text-emerald-800"
+                                              : "bg-emerald-500/15 text-emerald-300"
+                                            : isLight
+                                              ? "text-slate-700 hover:bg-slate-200"
+                                              : "text-slate-300 hover:bg-slate-800"
+                                        }`}
+                                      >
+                                        <span className="truncate">{m.id}</span>
+                                        {m.vision && (
+                                          <span className="shrink-0 text-xs font-sans px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-500">image</span>
+                                        )}
+                                      </button>
+                                    );
+                                  })
+                                )}
+                              </div>
+                              <div className={`px-3 py-1.5 border-t text-xs text-slate-400 font-mono ${isLight ? "border-slate-200" : "border-slate-800"}`}>
+                                {filteredOpenRouterModels.length} / {openRouterModels.length}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {testResult && (
+                    <div
+                      className={`text-xs px-3 py-2 rounded-xl border font-medium ${
+                        testResult.ok
+                          ? goodChip
+                          : "bg-red-500/15 text-red-400 border-red-500/30"
+                      }`}
+                    >
+                      {testResult.ok ? "✓ " : "✕ "}
+                      {testResult.ok ? testResult.message : friendlyErrorText(testResult.message)}
+                    </div>
+                  )}
+
+                  {settingsSavedMsg && (
+                    <div className={`text-xs px-3 py-2 rounded-xl border font-medium ${goodChip}`}>
+                      {settingsSavedMsg}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={handleTestConnection}
+                      disabled={testLoading}
+                      className={`h-btn px-btn-x rounded-btn text-sm font-semibold flex items-center gap-2 transition disabled:opacity-50 disabled:cursor-not-allowed ${
+                        isLight
+                          ? "bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100"
+                          : isLight ? "bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100" : "bg-emerald-500/10 text-emerald-400 border border-emerald-500/40 hover:bg-emerald-500/20"
+                      }`}
+                    >
+                      <RefreshCw className={`w-4 h-4 ${testLoading ? "animate-spin" : ""}`} />
+                      {testLoading
+                        ? language === "mm"
+                          ? "စမ်းသပ်နေသည်..."
+                          : "Testing..."
+                        : language === "mm"
+                        ? "ချိတ်ဆက်မှု စမ်းသပ်ရန်"
+                        : "Test Connection"}
+                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={handleCancelApiSettings}
+                        disabled={!hasUnsavedApiChanges}
+                        className={`h-btn px-btn-x rounded-btn text-sm font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                          isLight
+                            ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
+                            : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                        }`}
+                      >
+                        {language === "mm" ? "Cancel (ပယ်ဖျက်)" : "Cancel"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSaveApiSettings()}
+                        className="h-btn px-btn-x-lg rounded-btn text-sm font-bold bg-emerald-500 text-slate-950 hover:bg-emerald-400 shadow-md shadow-emerald-500/20 transition cursor-pointer"
+                      >
+                        {language === "mm" ? "OK (သိမ်းမည်)" : "OK (Save)"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <hr className={isLight ? "border-slate-200" : "border-slate-800"} />
+
+                <div className="space-y-3">
+                  <h3 className={`text-sm font-bold flex items-center gap-2 ${goodText}`}>
+                    <Globe className="w-4 h-4" />
+                    {t("languageLabel")}
+                  </h3>
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      onClick={() => saveSettings({ language: "mm" })}
+                      className={`p-3.5 rounded-xl border text-sm font-semibold transition ${
+                        language === "mm"
+                          ? isLight ? "bg-emerald-50 border-emerald-400 text-emerald-700" : "bg-emerald-500/15 border-emerald-500 text-emerald-500"
+                          : isLight
+                          ? "bg-slate-100 border-slate-200 text-slate-700"
+                          : "bg-slate-800 border-slate-700 text-slate-300"
+                      }`}
+                    >
+                      မြန်မာ (Myanmar)
+                    </button>
+                    <button
+                      onClick={() => saveSettings({ language: "en" })}
+                      className={`p-3.5 rounded-xl border text-sm font-semibold transition ${
+                        language === "en"
+                          ? isLight ? "bg-emerald-50 border-emerald-400 text-emerald-700" : "bg-emerald-500/15 border-emerald-500 text-emerald-500"
+                          : isLight
+                          ? "bg-slate-100 border-slate-200 text-slate-700"
+                          : "bg-slate-800 border-slate-700 text-slate-300"
+                      }`}
+                    >
+                      English
+                    </button>
+                  </div>
+                </div>
+
+                <hr className={isLight ? "border-slate-200" : "border-slate-800"} />
+
+                <div className="space-y-3">
+                  <h3 className={`text-sm font-bold flex items-center gap-2 ${goodText}`}>
+                    <Zap className="w-4 h-4" />
+                    {t("scanModeLabel")}
+                  </h3>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { key: "fast", label: t("scanModeFast") },
+                        { key: "balanced", label: t("scanModeBalanced") },
+                        { key: "accurate", label: t("scanModeAccurate") },
+                      ] as const
+                    ).map((option) => (
+                      <button
+                        key={option.key}
+                        onClick={() => saveSettings({ scanMode: option.key })}
+                        className={`p-3 rounded-xl border text-sm font-semibold transition ${
+                          scanMode === option.key
+                            ? isLight ? "bg-emerald-50 border-emerald-400 text-emerald-700" : "bg-emerald-500/15 border-emerald-500 text-emerald-500"
+                            : isLight
+                            ? "bg-slate-100 border-slate-200 text-slate-700"
+                            : "bg-slate-800 border-slate-700 text-slate-300"
+                        }`}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className={`text-xs leading-relaxed ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                    {t("scanModeHelp")}
+                  </p>
+                </div>
+
+                <hr className={isLight ? "border-slate-200" : "border-slate-800"} />
+
+                <div className="space-y-3">
+                  <h3 className={`text-sm font-bold flex items-center gap-2 ${goodText}`}>
+                    {theme === "dark" ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+                    {t("themeLabel")}
+                  </h3>
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      onClick={() => saveSettings({ theme: "dark" })}
+                      className={`p-3.5 rounded-xl border text-sm font-semibold flex items-center justify-center gap-2.5 transition ${
+                        theme === "dark"
+                          ? isLight ? "bg-emerald-50 border-emerald-400 text-emerald-700" : "bg-emerald-500/15 border-emerald-500 text-emerald-500"
+                          : isLight
+                          ? "bg-slate-100 border-slate-200 text-slate-700"
+                          : "bg-slate-800 border-slate-700 text-slate-300"
+                      }`}
+                    >
+                      <Moon className="w-4 h-4" />
+                      Dark Mode
+                    </button>
+                    <button
+                      onClick={() => saveSettings({ theme: "light" })}
+                      className={`p-3.5 rounded-xl border text-sm font-semibold flex items-center justify-center gap-2 transition ${
+                        theme === "light"
+                          ? isLight ? "bg-emerald-50 border-emerald-400 text-emerald-700" : "bg-emerald-500/15 border-emerald-500 text-emerald-500"
+                          : isLight
+                          ? "bg-slate-100 border-slate-200 text-slate-700"
+                          : "bg-slate-800 border-slate-700 text-slate-300"
+                      }`}
+                    >
+                      <Sun className="w-4 h-4" />
+                      Light Mode
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

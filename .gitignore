@@ -1,0 +1,16 @@
+node_modules/
+build/
+dist/
+coverage/
+server.js
+index.server.js
+backups/
+*.bak
+01.jpg
+.perch/
+.vercel/
+.DS_Store
+*.log
+.env*
+!.env.example
+

@@ -1,0 +1,38 @@
+# အသင်းနာမည်များကို လိဂ်အလိုက် အုပ်စုခွဲရေးပါ။
+# တစ်ကြောင်းထဲ နာမည်များစွာ ရေးပါက ကော်မာဖြင့် ခွဲပါ။
+#
+# ဥပမာ (အသုံးပြုမည်ဆိုလျှင် # ကိုဖယ်ပြီး ကိုယ့်အသင်းနာမည်များဖြင့် အစားထိုးပါ):
+# [England Premier League]
+# မန်ယူ, မန်စီးတီး, အာဆင်နယ်
+#
+# အခြားပုံစံဖြင့် ရေးလေ့ရှိသော အမည်ကို မူရင်းအမည်နောက်တွင် | ဖြင့် ရေးပါ:
+# မန်ယူ | Manchester United; Man Utd
+#
+# လိဂ်ခေါင်းစဉ်ကို [လိဂ်အမည်] ပုံစံဖြင့် ရေးပါ။
+# အလွတ်လိုင်းများနှင့် # ဖြင့်စသော မှတ်ချက်လိုင်းများကို ကျော်သွားပါမည်။
+#
+# Source: Google Sheet "iodds" (Leagues / Teams / Aliases)
+# Synced: 2026-12-16
+
+[England Premier League]
+အာဆင်နယ်, အက်စတွန်ဗီလာ, ဘုန်းမောက်, ဘရန့်ဖို့ဒ်, ဘရိုက်တန်, ဘာန်လေ, ချဲလ်ဆီး, ခရစ္စတယ် ပဲလေ့စ်, အဲဗာတန်, ဖူလ်ဟမ်, လိဒ်စ် ယူနိုက်တက်, လီဗာပူး, မန်ချက်စတာ စီးတီး, မန်ချက်စတာ ယူနိုက်တက်, နယူးကာဆယ် ယူနိုက်တက်, နော်တင်ဟမ် ဖောရက်စ်, ဆန်းဒါးလန်း, တော့တင်ဟမ် ဟော့စပါး, ဝက်စ်ဟမ်း ယူနိုက်တက်, ဝုဗ်ဗာဟမ်တန်
+အာဆင်နယ် | Arsenal; Arsenal FC; Gunners; အာဆင်နယ် FC; ဂန်းနားများ
+အက်စတွန်ဗီလာ | Aston Villa; Aston Villa FC; Villa; ဗီလာ; အက်စတွန်ဗီလာ FC
+ဘုန်းမောက် | Bournemouth; AFC Bournemouth; Bournemouth FC; Cherries; ဘုန်းမောက် FC
+ဘရန့်ဖို့ဒ် | Brentford; Brentford FC; Bees; ပျားများ; ဘရန့်ဖို့ဒ် FC
+ဘရိုက်တန် | Brighton & Hove Albion; Brighton; Brighton and Hove Albion; Seagulls; ဘရိုက်တန် FC
+ဘာန်လေ | Burnley; Burnley FC; Clarets; ဘာန်လေ FC
+ချဲလ်ဆီး | Chelsea; Chelsea FC; Blues; ချဲလ်ဆီး FC
+ခရစ္စတယ် ပဲလေ့စ် | Crystal Palace; Crystal Palace FC; Palace; ပဲလေ့စ်; ခရစ္စတယ်ပဲလေ့စ် FC
+အဲဗာတန် | Everton; Everton FC; Toffees; အဲဗာတန် FC
+ဖူလ်ဟမ် | Fulham; Fulham FC; Cottagers; ဖူလ်ဟမ် FC
+လိဒ်စ် ယူနိုက်တက် | Leeds United; Leeds; Leeds Utd; Leeds United FC; လိဒ်စ်; လိဒ်ယူနိုက်တက်
+လီဗာပူး | Liverpool; Liverpool FC; Reds; Liverpool Reds; လီဗာပူး FC
+မန်ချက်စတာ စီးတီး | Manchester City; Man City; Man City FC; Manchester City FC; မန်စီးတီး; မန်ချက်စတာစီးတီး
+မန်ချက်စတာ ယူနိုက်တက် | Manchester United; Man Utd; Man U; Manchester United FC; Red Devils; မန်ယူ; မန်ချက်စတာယူနိုက်တက်
+နယူးကာဆယ် ယူနိုက်တက် | Newcastle United; Newcastle; Newcastle Utd; Newcastle United FC; Magpies; နယူးကာဆယ်; နယူးကာဆယ်ယူနိုက်တက်
+နော်တင်ဟမ် ဖောရက်စ် | Nottingham Forest; Nottingham Forest FC; Forest; Nottm Forest; နော်တင်ဟမ်; ဖောရက်စ်
+ဆန်းဒါးလန်း | Sunderland; Sunderland FC; Sunderland AFC; Black Cats; ဆန်းဒါးလန်း FC
+တော့တင်ဟမ် ဟော့စပါး | Tottenham Hotspur; Tottenham; Spurs; Tottenham Hotspur FC; စပါး; တော့တင်ဟမ်
+ဝက်စ်ဟမ်း ယူနိုက်တက် | West Ham United; West Ham; West Ham Utd; West Ham United FC; Hammers; ဝက်စ်ဟမ်း; ဝက်စ်ဟမ်းယူနိုက်တက်
+ဝုဗ်ဗာဟမ်တန် | Wolverhampton Wanderers; Wolves; Wolverhampton Wanderers FC; Wolverhampton; ဝုဗ်ဗာဟမ်တန် ဝန်ဒါးရားစ်; ဝုလ်ဗ်စ်
