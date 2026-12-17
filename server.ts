@@ -21,6 +21,7 @@ import {
   checkDistributedRateLimit,
   resolveKvConfig,
 } from "./lib/runtime-store.ts";
+import { ApiKeyPool, parseApiKeyList } from "./lib/api-keys.ts";
 
 const Type = {
   STRING: "STRING",
@@ -111,21 +112,28 @@ function serverApiKeysAllowed(): boolean {
   return !process.env.VERCEL;
 }
 
-function resolveGeminiKey(customApiKey?: string): string {
-  const ownKey = String(customApiKey || "").trim();
-  const serverKey = serverApiKeysAllowed() ? String(process.env.GEMINI_API_KEY || "").trim() : "";
-  const key = ownKey || serverKey;
-  if (!key || key === "MY_GEMINI_API_KEY") {
-    return "";
-  }
-  return key;
-}
-
-function resolveOpenRouterKey(customApiKey?: string): string {
-  const ownKey = String(customApiKey || "").trim();
-  const serverKey = serverApiKeysAllowed() ? String(process.env.OPENROUTER_API_KEY || "").trim() : "";
+/**
+ * API keys may arrive as one string ("key1,key2"), a multi-line textarea value,
+ * or an array. `parseApiKeyList` in lib/api-keys.ts normalizes all of them.
+ */
+function resolveGeminiKey(customApiKey?: unknown): string {
+  const ownKey = parseApiKeyList(customApiKey)[0] || "";
+  const serverKey = serverApiKeysAllowed() ? parseApiKeyList(process.env.GEMINI_API_KEY)[0] || "" : "";
   return ownKey || serverKey;
 }
+
+/** Every usable OpenRouter key: browser keys first, then server .env keys. */
+function resolveOpenRouterKeys(customApiKey?: unknown): string[] {
+  const ownKeys = parseApiKeyList(customApiKey);
+  if (ownKeys.length > 0) return ownKeys;
+  if (!serverApiKeysAllowed()) return [];
+  return parseApiKeyList([process.env.OPENROUTER_API_KEYS, process.env.OPENROUTER_API_KEY]);
+}
+
+// Key-pool rotation. Module state lives for one serverless instance, which is
+// enough to spread requests across the keys a browser sends; a cold start only
+// restarts the rotation. A one-key setup behaves exactly as before.
+const openRouterKeyPool = new ApiKeyPool();
 
 function resolveOpenRouterModel(customModel?: string): string {
   return (customModel || process.env.OPENROUTER_MODEL || "").trim() || DEFAULT_OPENROUTER_MODEL;
@@ -961,7 +969,7 @@ async function callOpenRouterModel(opts: {
 }
 
 async function callOpenRouter(
-  apiKey: string,
+  apiKey: string | string[],
   messages: Array<{ role: string; content: any }>,
   model = DEFAULT_OPENROUTER_MODEL,
   endpointUrl = DEFAULT_OPENROUTER_ENDPOINT,
@@ -986,6 +994,10 @@ async function callOpenRouter(
   const effectiveEffort = effortOverride || reasoningEffort;
 
   const chain = getOpenRouterModelChain(selectedModel);
+  const apiKeys = openRouterKeyPool.order(parseApiKeyList(apiKey));
+  if (apiKeys.length === 0) {
+    throw badRequestError("OpenRouter API Key မရှိသေးပါ။ Key ထည့်ပါ။");
+  }
   const hasImage = messages.some((message) =>
     Array.isArray(message.content) && message.content.some((part: any) => part?.type === "image_url")
   );
@@ -1002,47 +1014,87 @@ async function callOpenRouter(
     const remaining = totalBudgetMs - (Date.now() - startedAt);
     if (remaining < 3000) break;
     tried.push(model);
-    const timeoutMs = Math.min(callTimeoutMs, remaining);
     const initialDisableReasoning =
       reasoningOverride === "off" || reasoningOverride === "false" || reasoningOverride === "0"
         ? true
         : effortOverride
         ? false
         : isFreeOpenRouterModel(model) || effectiveEffort === "low";
-    try {
-      const content = await callOpenRouterModel({
-        apiKey,
-        messages,
-        model,
-        targetUrl,
-        maxTokens,
-        timeoutMs,
-        initialDisableReasoning,
-        effectiveEffort,
-        jsonMode: options.jsonMode ?? true,
-      });
-      if (model !== chain[0]) {
-        console.log(`[openrouter] ${chain[0]} failed, answered by fallback model ${model} after ${Date.now() - startedAt}ms`);
-      }
-      return content;
-    } catch (err: any) {
-      lastError = err;
-      if (err?.fatal) break;
-      const imageRejected =
-        hasImage &&
-        /image|vision|multimodal|does not support/i.test(String(err?.message || ""));
-      const retryable = err?.status === 504 || err?.status === 404 || err?.retryable === true || imageRejected;
-      if (!retryable) break;
-      if (index < chain.length - 1) {
-        console.warn(
-          `[openrouter] ${model} failed after ${Date.now() - startedAt}ms (${String(err?.message || err).slice(0, 120)}); trying ${chain[index + 1]}`
-        );
+
+    // Walk the key pool for this model. A rejected key (invalid, out of credit,
+    // rate limited) is swapped for the next one without changing the model; a
+    // model-level failure moves on to the next model in the chain.
+    let tryNextModel = false;
+    for (let keyIndex = 0; keyIndex < apiKeys.length; keyIndex += 1) {
+      const key = apiKeys[keyIndex];
+      const left = totalBudgetMs - (Date.now() - startedAt);
+      if (left < 3000) break;
+      const timeoutMs = Math.min(callTimeoutMs, left);
+      try {
+        const content = await callOpenRouterModel({
+          apiKey: key,
+          messages,
+          model,
+          targetUrl,
+          maxTokens,
+          timeoutMs,
+          initialDisableReasoning,
+          effectiveEffort,
+          jsonMode: options.jsonMode ?? true,
+        });
+        if (model !== chain[0] || keyIndex > 0) {
+          console.log(
+            `[openrouter] answered by ${model} with key #${keyIndex + 1}/${apiKeys.length} after ${Date.now() - startedAt}ms`
+          );
+        }
+        return content;
+      } catch (err: any) {
+        lastError = err;
+        if (err?.fatal) {
+          tryNextModel = false;
+          break;
+        }
+        const status = Number(err?.status);
+        // These failures belong to one account's quota, not to the model.
+        const keyLevelFailure = status === 401 || status === 402 || status === 403 || status === 429;
+        const imageRejected =
+          hasImage &&
+          /image|vision|multimodal|does not support/i.test(String(err?.message || ""));
+        if (keyLevelFailure) {
+          openRouterKeyPool.noteFailure(key, status);
+          if (keyIndex < apiKeys.length - 1) {
+            console.warn(
+              `[openrouter] key #${keyIndex + 1} rejected (HTTP ${status || "?"}) for ${model}; trying key #${keyIndex + 2}`
+            );
+            continue;
+          }
+          tryNextModel = true;
+          if (index < chain.length - 1) {
+            console.warn(
+              `[openrouter] all ${apiKeys.length} key(s) rejected for ${model}; trying ${chain[index + 1]}`
+            );
+          }
+          break;
+        }
+        const retryable = status === 504 || status === 404 || err?.retryable === true || imageRejected;
+        if (!retryable) {
+          tryNextModel = false;
+          break;
+        }
+        tryNextModel = true;
+        if (index < chain.length - 1) {
+          console.warn(
+            `[openrouter] ${model} failed after ${Date.now() - startedAt}ms (${String(err?.message || err).slice(0, 120)}); trying ${chain[index + 1]}`
+          );
+        }
+        break;
       }
     }
+    if (!tryNextModel) break;
   }
 
-  if (lastError && tried.length > 1) {
-    const suffix = ` (tried: ${tried.join(" → ")})`;
+  if (lastError && (tried.length > 1 || apiKeys.length > 1)) {
+    const suffix = ` (tried: ${tried.join(" → ") || chain[0]}; keys: ${apiKeys.length})`;
     const wrapped: any = new Error(`${String(lastError.message || lastError).slice(0, 300)}${suffix}`);
     wrapped.status = lastError.status;
     wrapped.provider = lastError.provider;
@@ -1337,7 +1389,9 @@ export async function createApp(
     return res.json({
       ok: true,
       defaultProvider: String(process.env.TEAM_NAME_DEFAULT_PROVIDER || "gemini").toLowerCase() === "openrouter" ? "openrouter" : "gemini",
-      serverOpenRouterConfigured: Boolean(String(process.env.OPENROUTER_API_KEY || "").trim()),
+      serverOpenRouterConfigured: Boolean(
+        parseApiKeyList([process.env.OPENROUTER_API_KEYS, process.env.OPENROUTER_API_KEY]).length
+      ),
       serverGeminiConfigured: Boolean(String(process.env.GEMINI_API_KEY || "").trim()),
     });
   });
@@ -1405,12 +1459,12 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
 
       let raw = "";
       if (apiProvider === "openrouter") {
-        const key = resolveOpenRouterKey(customApiKey);
-        if (!key) {
+        const keys = resolveOpenRouterKeys(customApiKey);
+        if (keys.length === 0) {
           return res.status(400).json({ error: "OpenRouter API Key မရှိသေးပါ။ ဆက်တင်များထဲတွင် ထည့်ပါ။" });
         }
         raw = await callOpenRouter(
-          key,
+          keys,
           [
             { role: "system", content: "Return only valid JSON matching the requested schema. Do not use markdown fences." },
             { role: "user", content: prompt },
@@ -1695,10 +1749,10 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
       };
 
       if (apiProvider === "openrouter") {
-        const key = resolveOpenRouterKey(customApiKey);
-        if (!key) {
+        const keys = resolveOpenRouterKeys(customApiKey).slice(0, 20);
+        if (keys.length === 0) {
           return res.status(400).json({
-            error: "OpenRouter API Key မရှိသေးပါ။ Key ထည့်ပါ (သို့မဟုတ် .env တွင် OPENROUTER_API_KEY ထည့်ပါ)။",
+            error: "OpenRouter API Key မရှိသေးပါ။ Key ထည့်ပါ (သို့မဟုတ် .env တွင် OPENROUTER_API_KEYS ထည့်ပါ)။",
           });
         }
 
@@ -1711,24 +1765,53 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
 
         await assertSafeEndpoint(testUrl);
 
-        const probe = await fetch(testUrl, {
-          headers: { Authorization: `Bearer ${key}` },
-        });
-        const data: any = await probe.json().catch(() => ({}));
+        const results = await Promise.all(
+          keys.map(async (key, index) => {
+            try {
+              const probe = await fetch(testUrl, {
+                headers: { Authorization: `Bearer ${key}` },
+                signal: AbortSignal.timeout(15_000),
+              });
+              const data: any = await probe.json().catch(() => ({}));
+              if (!probe.ok) {
+                return {
+                  index: index + 1,
+                  ok: false,
+                  status: probe.status,
+                  message: String(data?.error?.message || `HTTP ${probe.status}`).slice(0, 160),
+                };
+              }
+              return { index: index + 1, ok: true, status: probe.status, message: "valid" };
+            } catch (err: any) {
+              return {
+                index: index + 1,
+                ok: false,
+                status: 0,
+                message: String(err?.name === "TimeoutError" ? "timed out" : err?.message || err).slice(0, 160),
+              };
+            }
+          })
+        );
 
-        if (!probe.ok) {
+        const valid = results.filter((result) => result.ok);
+        if (valid.length === 0) {
+          const reasons = results.map((result) => `#${result.index}: ${result.message}`).join(" | ").slice(0, 400);
           return res.status(400).json({
-            error: data?.error?.message || `Endpoint rejected the key (HTTP ${probe.status}).`,
+            error: `OpenRouter key အားလုံး မအလုပ်လုပ်ပါ — ${reasons}`,
+            keys: results,
           });
         }
 
+        const label = isOpenRouterHost ? "OpenRouter key" : "Custom endpoint key";
         return res.json({
           ok: true,
           provider: "openrouter",
-          message: isOpenRouterHost
-            ? "OpenRouter key is valid and the endpoint is reachable."
-            : "Custom endpoint is reachable and accepted the key.",
+          message:
+            valid.length === results.length
+              ? `${label} ${results.length}/${results.length} valid — endpoint reachable.`
+              : `${label} ${valid.length}/${results.length} valid — invalid key(s) will be skipped automatically.`,
           model: resolveOpenRouterModel(openRouterModel),
+          keys: results,
         });
       }
 
@@ -1809,10 +1892,10 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
   app.post("/api/list-models", testLimiter, async (req, res) => {
     try {
       const { customApiKey, openRouterEndpoint } = req.body as { customApiKey?: string; openRouterEndpoint?: string };
-      const key = resolveOpenRouterKey(customApiKey);
-      if (!key) {
+      const keys = resolveOpenRouterKeys(customApiKey);
+      if (keys.length === 0) {
         return res.status(400).json({
-          error: "OpenRouter API Key မရှိသေးပါ။ Key ထည့်ပါ (သို့မဟုတ် .env တွင် OPENROUTER_API_KEY ထည့်ပါ)။",
+          error: "OpenRouter API Key မရှိသေးပါ။ Key ထည့်ပါ (သို့မဟုတ် .env တွင် OPENROUTER_API_KEYS ထည့်ပါ)။",
         });
       }
 
@@ -1825,13 +1908,28 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
 
       await assertSafeEndpoint(modelsUrl);
 
-      const probe = await fetch(modelsUrl, {
-        headers: { Authorization: `Bearer ${key}` },
-      });
-      const data: any = await probe.json().catch(() => ({}));
-      if (!probe.ok) {
+      // Keys in the pool share the same model catalogue, so the first accepted
+      // key is enough. Trying the rest keeps a stale/expired key from hiding it.
+      let data: any = null;
+      let lastMessage = "";
+      let lastStatus = 0;
+      for (const key of openRouterKeyPool.order(keys)) {
+        const probe = await fetch(modelsUrl, {
+          headers: { Authorization: `Bearer ${key}` },
+          signal: AbortSignal.timeout(20_000),
+        });
+        const body: any = await probe.json().catch(() => ({}));
+        if (probe.ok) {
+          data = body;
+          break;
+        }
+        lastStatus = probe.status;
+        lastMessage = String(body?.error?.message || `Model list ဖတ်မရပါ (HTTP ${probe.status}).`).slice(0, 200);
+        openRouterKeyPool.noteFailure(key, probe.status);
+      }
+      if (!data) {
         return res.status(400).json({
-          error: data?.error?.message || `Model list ဖတ်မရပါ (HTTP ${probe.status}).`,
+          error: lastMessage || `Model list ဖတ်မရပါ (HTTP ${lastStatus}).`,
         });
       }
 
@@ -2127,10 +2225,10 @@ CRITICAL ACCURACY RULES:
       const mainScanBudgetMs = totalScanBudgetMs;
 
       if (apiProvider === "openrouter") {
-        const openRouterKey = resolveOpenRouterKey(customApiKey);
-        if (!openRouterKey) {
+        const openRouterKeys = resolveOpenRouterKeys(customApiKey);
+        if (openRouterKeys.length === 0) {
           return res.status(400).json({
-            error: "OpenRouter API Key မရှိသေးပါ။ Settings တွင် API Key ထည့်သွင်းပါ (သို့မဟုတ် .env တွင် OPENROUTER_API_KEY ထည့်ပါ)။",
+            error: "OpenRouter API Key မရှိသေးပါ။ Settings တွင် API Key ထည့်သွင်းပါ (သို့မဟုတ် .env တွင် OPENROUTER_API_KEYS ထည့်ပါ)။",
           });
         }
 
@@ -2146,7 +2244,7 @@ CRITICAL ACCURACY RULES:
         const openRouterCallTimeoutMs = mode === "fast" ? 18_000 : mode === "balanced" ? 28_000 : 38_000;
         if (shouldRunNameCheck && image && !isFreeOpenRouterModel(resolvedOrModel)) {
           parallelNameCheckPromise = callOpenRouter(
-            openRouterKey,
+            openRouterKeys,
             [
               {
                 role: "system",
@@ -2188,7 +2286,7 @@ CRITICAL ACCURACY RULES:
         }
 
         rawResponseText = await callOpenRouter(
-          openRouterKey,
+          openRouterKeys,
           [
             {
               role: "system",
@@ -2506,10 +2604,10 @@ Return ONLY valid JSON: { "pairs": [ { "localIndex": number, "onlineIndex": numb
         try {
           let pairRaw = "";
           if (apiProvider === "openrouter") {
-            const openRouterKey = resolveOpenRouterKey(customApiKey);
-            if (openRouterKey) {
+            const openRouterKeys = resolveOpenRouterKeys(customApiKey);
+            if (openRouterKeys.length > 0) {
               pairRaw = await callOpenRouter(
-                openRouterKey,
+                openRouterKeys,
                 [
                   {
                     role: "system",

@@ -522,6 +522,29 @@ const TEAM_WEB_APP_URL_KEY = "odds_team_sheet_web_app_url";
 /** API keys live apart from the rest of the settings so they can default to
  *  session-only storage instead of plaintext localStorage. */
 const SETTINGS_SECRETS_KEY = "odds_app_secrets";
+
+/**
+ * API keys may be pasted one per line, or comma separated. Splitting here
+ * keeps the "N keys" badge and the saved value consistent with what the
+ * server parses, and drops duplicates before they can spend quota twice.
+ */
+function splitApiKeys(value: string): string[] {
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const part of String(value || "").split(/[\s,;]+/)) {
+    const key = part.trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    keys.push(key);
+  }
+  return keys;
+}
+
+/** Never render a usable key: keep a short prefix and the last four chars. */
+function maskApiKey(key: string): string {
+  if (key.length <= 10) return "•".repeat(Math.max(key.length, 8));
+  return `${key.slice(0, 6)}••••••${key.slice(-4)}`;
+}
 /** "1" when the desktop navigation drawer is collapsed to its icon rail. */
 const SIDEBAR_COLLAPSED_KEY = "odds_sidebar_collapsed";
 
@@ -1078,10 +1101,15 @@ export default function App() {
       return m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q);
     });
   }, [openRouterModels, modelSearch, modelVisionOnly]);
-  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    keys?: Array<{ index: number; ok: boolean; message: string }>;
+  } | null>(null);
 
   const customApiKey = apiProvider === "openrouter" ? openRouterApiKey : geminiApiKey;
   const draftApiKey = draftApiProvider === "openrouter" ? draftOpenRouterApiKey : draftGeminiApiKey;
+  const draftApiKeys = splitApiKeys(draftApiKey);
   const setDraftApiKey = (value: string) => {
     if (draftApiProvider === "openrouter") {
       setDraftOpenRouterApiKey(value);
@@ -1521,18 +1549,22 @@ export default function App() {
     const cleanedEndpoint =
       draftOpenRouterEndpoint.trim() || "https://openrouter.ai/api/v1/chat/completions";
     const cleanedModel = (selectedModel ?? draftOpenRouterModel).trim() || DEFAULT_OPENROUTER_MODEL;
+    // Store one key per line so the textarea reads back the same way it was
+    // pasted, and duplicates are dropped before they reach the server.
+    const cleanedOpenRouterKey = splitApiKeys(draftOpenRouterApiKey).join("\n");
+    const cleanedGeminiKey = splitApiKeys(draftGeminiApiKey)[0] || "";
     setDraftOpenRouterEndpoint(cleanedEndpoint);
     setDraftOpenRouterModel(cleanedModel);
     saveSettings({
       apiProvider: draftApiProvider,
-      geminiApiKey: draftGeminiApiKey.trim(),
-      openRouterApiKey: draftOpenRouterApiKey.trim(),
+      geminiApiKey: cleanedGeminiKey,
+      openRouterApiKey: cleanedOpenRouterKey,
       openRouterEndpoint: cleanedEndpoint,
       openRouterModel: cleanedModel,
       rememberApiKey: draftRememberApiKey,
     });
-    setDraftGeminiApiKey(draftGeminiApiKey.trim());
-    setDraftOpenRouterApiKey(draftOpenRouterApiKey.trim());
+    setDraftGeminiApiKey(cleanedGeminiKey);
+    setDraftOpenRouterApiKey(cleanedOpenRouterKey);
     // Close the picker so OK / Enter visibly finishes the edit instead of
     // leaving the list open with the saved message somewhere below it.
     setModelPickerOpen(false);
@@ -1600,8 +1632,12 @@ export default function App() {
       });
       const { data, raw } = await readJson(response);
       if (!data) throw new Error(describeBadResponse(response, raw));
-      if (!response.ok) throw new Error(data.error || "Connection test failed.");
-      setTestResult({ ok: true, message: data.message || "Connection successful." });
+      const keyResults = Array.isArray(data.keys) ? data.keys : undefined;
+      if (!response.ok) {
+        setTestResult({ ok: false, message: data.error || "Connection test failed.", keys: keyResults });
+        return;
+      }
+      setTestResult({ ok: true, message: data.message || "Connection successful.", keys: keyResults });
     } catch (err: any) {
       setTestResult({ ok: false, message: err.message || "Connection test failed." });
     } finally {
@@ -2945,10 +2981,12 @@ export default function App() {
    * The menu shows whether the selected provider actually has a key. Only a
    * masked tail is ever rendered, so nothing usable leaks on screen.
    */
-  const activeKey = (apiProvider === "openrouter" ? openRouterApiKey : geminiApiKey).trim();
-  const keyActive = activeKey.length > 0;
+  const activeKeys = splitApiKeys(apiProvider === "openrouter" ? openRouterApiKey : geminiApiKey);
+  const keyActive = activeKeys.length > 0;
   const maskedKey = keyActive
-    ? `${activeKey.slice(0, 4)}••••••${activeKey.slice(-4)}`
+    ? activeKeys.length === 1
+      ? maskApiKey(activeKeys[0])
+      : `${activeKeys.length} keys · ${maskApiKey(activeKeys[0])}`
     : "";
 
   /**
@@ -5744,36 +5782,93 @@ export default function App() {
                   </div>
 
                   <div>
-                    <label
-                      className={`block text-sm font-medium mb-1.5 ${
-                        isLight ? "text-slate-700" : "text-slate-300"
-                      }`}
-                    >
-                      {t("customApiKeyLabel")} ({draftApiProvider === "openrouter" ? "OpenRouter Key" : "Gemini Key"})
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showApiKey ? "text" : "password"}
-                        value={draftApiKey}
-                        onChange={(e) => {
-                          setDraftApiKey(e.target.value);
-                          setTestResult(null);
-                        }}
-                        placeholder={
-                          draftApiProvider === "openrouter"
-                            ? "sk-or-... (blank = server .env, if enabled)"
-                            : "AIza... (blank = server .env, if enabled)"
-                        }
-                        className={`w-full rounded-xl p-3.5 pr-20 text-sm border transition ${
-                          isLight
-                            ? "bg-slate-50 border-slate-200 text-slate-900"
-                            : "bg-slate-950 border-slate-800 text-slate-100 focus:border-emerald-500"
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        className={`block text-sm font-medium ${
+                          isLight ? "text-slate-700" : "text-slate-300"
                         }`}
-                      />
+                      >
+                        {t("customApiKeyLabel")} ({draftApiProvider === "openrouter" ? "OpenRouter Keys" : "Gemini Key"})
+                      </label>
+                      {draftApiProvider === "openrouter" && (
+                        <span
+                          className={`text-[11px] font-mono px-2 py-0.5 rounded-full border ${
+                            draftApiKeys.length > 0
+                              ? isLight
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-300"
+                                : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+                              : isLight
+                              ? "bg-slate-100 text-slate-500 border-slate-200"
+                              : "bg-slate-900 text-slate-400 border-slate-700"
+                          }`}
+                        >
+                          {draftApiKeys.length} {draftApiKeys.length === 1 ? "key" : "keys"}
+                        </span>
+                      )}
+                    </div>
+                    <div className="relative">
+                      {draftApiProvider === "openrouter" ? (
+                        showApiKey ? (
+                          <textarea
+                            rows={Math.min(Math.max(draftApiKeys.length, 3), 8)}
+                            value={draftApiKey}
+                            onChange={(e) => {
+                              setDraftApiKey(e.target.value);
+                              setTestResult(null);
+                            }}
+                            placeholder={"sk-or-v1-...\nsk-or-v1-...\n(one key per line)"}
+                            spellCheck={false}
+                            className={`w-full rounded-xl p-3.5 pr-20 text-sm border font-mono leading-relaxed resize-y transition ${
+                              isLight
+                                ? "bg-slate-50 border-slate-200 text-slate-900"
+                                : "bg-slate-950 border-slate-800 text-slate-100 focus:border-emerald-500"
+                            }`}
+                          />
+                        ) : (
+                          <div
+                            onClick={() => setShowApiKey(true)}
+                            title={language === "mm" ? "Key များကို ပြရန် နှိပ်ပါ" : "Click to show and edit keys"}
+                            className={`w-full min-h-[4.75rem] cursor-text rounded-xl p-3.5 pr-20 text-sm border font-mono leading-relaxed ${
+                              isLight
+                                ? "bg-slate-50 border-slate-200 text-slate-700"
+                                : "bg-slate-950 border-slate-800 text-slate-300"
+                            }`}
+                          >
+                            {draftApiKeys.length === 0 ? (
+                              <span className={isLight ? "text-slate-400" : "text-slate-500"}>
+                                sk-or-v1-... (one key per line)
+                              </span>
+                            ) : (
+                              draftApiKeys.map((key, index) => (
+                                <div key={`${index}-${key.slice(-4)}`} className="truncate">
+                                  #{index + 1} {maskApiKey(key)}
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        )
+                      ) : (
+                        <input
+                          type={showApiKey ? "text" : "password"}
+                          value={draftApiKey}
+                          onChange={(e) => {
+                            setDraftApiKey(e.target.value);
+                            setTestResult(null);
+                          }}
+                          placeholder="AIza... (blank = server .env, if enabled)"
+                          className={`w-full rounded-xl p-3.5 pr-20 text-sm border transition ${
+                            isLight
+                              ? "bg-slate-50 border-slate-200 text-slate-900"
+                              : "bg-slate-950 border-slate-800 text-slate-100 focus:border-emerald-500"
+                          }`}
+                        />
+                      )}
                       <button
                         type="button"
                         onClick={() => setShowApiKey(!showApiKey)}
-                        className={`absolute right-2.5 top-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg text-xs font-medium ${
+                        className={`absolute right-2.5 px-2.5 py-1 rounded-lg text-xs font-medium ${
+                          draftApiProvider === "openrouter" ? "top-2.5" : "top-1/2 -translate-y-1/2"
+                        } ${
                           isLight
                             ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
                             : "bg-slate-800 text-slate-300 hover:bg-slate-700"
@@ -5782,6 +5877,26 @@ export default function App() {
                         {showApiKey ? (language === "mm" ? "ဖျောက်" : "Hide") : language === "mm" ? "ပြ" : "Show"}
                       </button>
                     </div>
+                    {draftApiProvider === "openrouter" ? (
+                      <div className={`mt-1.5 space-y-1 text-xs leading-relaxed ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                        <p>
+                          {language === "mm"
+                            ? "Key များစွာကို တစ်ကြောင်းတစ်ခု (သို့မဟုတ် ကော်မာဖြင့်) ထည့်ပါ။ Request တစ်ခုစီ Key အလှည့်ကျ စတင်မည်။"
+                            : "Add one key per line (or comma separated). Each request starts on the next key."}
+                        </p>
+                        <p>
+                          {language === "mm"
+                            ? "Key တစ်ခု quota ကုန် / rate-limit / invalid ဖြစ်ရင် နောက်တစ်ခုကို အလိုအလျောက် ကူးသုံးမည်။"
+                            : "If one key is out of credit, rate limited or invalid, the next one is used automatically."}
+                        </p>
+                      </div>
+                    ) : (
+                      <p className={`mt-1.5 text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                        {language === "mm"
+                          ? "ကွက်လပ်ထားလျှင် ဆာဗာ .env ထဲက Key ကို သုံးမည် (ဖွင့်ထားလျှင်)။"
+                          : "Blank uses the server .env key when enabled."}
+                      </p>
+                    )}
                   </div>
 
                   <label
@@ -6022,8 +6137,23 @@ export default function App() {
                           : "bg-red-500/15 text-red-400 border-red-500/30"
                       }`}
                     >
-                      {testResult.ok ? "✓ " : "✕ "}
-                      {testResult.ok ? testResult.message : friendlyErrorText(testResult.message)}
+                      <div>
+                        {testResult.ok ? "✓ " : "✕ "}
+                        {testResult.ok ? testResult.message : friendlyErrorText(testResult.message)}
+                      </div>
+                      {testResult.keys && testResult.keys.length > 1 && (
+                        <div className="mt-1.5 space-y-0.5 font-mono text-[11px] font-normal opacity-90">
+                          {testResult.keys.map((key) => (
+                            <div key={key.index} className="flex items-start gap-1.5">
+                              <span className={key.ok ? "text-emerald-500" : "text-red-400"}>
+                                {key.ok ? "✓" : "✕"}
+                              </span>
+                              <span className="shrink-0">#{key.index}</span>
+                              <span className="min-w-0 break-words">{key.message}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
 

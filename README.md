@@ -94,6 +94,12 @@ GEMINI_API_KEY="your-gemini-api-key-here"
 
 > 💡 **UI မှလည်း ထည့်နိုင်သည်** — App ဖွင့်ပြီး **Settings → Gemini API Key** တွင်
 > key ထည့်၍ သိမ်းဆည်းနိုင်သည်။ ဤနည်းဖြင့် ထည့်လျှင် `.env` မလိုပါ။
+>
+> 🔁 **OpenRouter key များစွာ** — **Settings → OpenRouter** တွင် key တစ်ခုချင်း
+> (တစ်ကြောင်းတစ်ခု သို့မဟုတ် ကော်မာဖြင့်) ထည့်နိုင်သည်။ Request တိုင်း key
+> အလှည့်ကျ စတင်ပြီး key တစ်ခု quota ကုန် / rate-limit / invalid ဖြစ်လျှင်
+> နောက်တစ်ခုကို အလိုအလျောက် ကူးသုံးသည်။ Server မှ သုံးလိုလျှင်
+> `OPENROUTER_API_KEYS="key1,key2,key3"` ထည့်ပါ။
 
 ### ၃။ အလုပ်လုပ်အောင် Run လုပ်ခြင်း
 
@@ -140,7 +146,8 @@ npm start
 | `GEMINI_TIMEOUT_MS` | `60000` | Model တစ်ခုအတွက် အချိန်ကန့်သတ် |
 | `SCAN_MODEL_FAILOVER_MS` | `15000` | ဤအချိန်ကျော်လျှင် နောက် model ကို ပြိုင်တွဲ စတင်ခေါ်သည် (အနည်းဆုံး 5000) |
 | `SLOW_MODEL_MS` | `15000` | Model တစ်ခု နှေးနေလျှင် နောက်စကန်တွင် ကျော်သည် |
-| `OPENROUTER_API_KEY` | — | OpenRouter အသုံးပြုလျှင် သာ |
+| `OPENROUTER_API_KEY` | — | OpenRouter အသုံးပြုလျှင် သာ (key တစ်ခု) |
+| `OPENROUTER_API_KEYS` | — | OpenRouter key များစွာ (ကော်မာဖြင့်) — အလှည့်ကျ + failover |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1/chat/completions` | OpenRouter endpoint |
 | `OPENROUTER_MODEL` | `google/gemini-3.8-flash` | OpenRouter model |
 | `TEAM_SHEETS_WEB_APP_URL` | — | အတည်ပြုစာရင်း သိမ်းမည့် Apps Script Web App လိပ်စာ |
