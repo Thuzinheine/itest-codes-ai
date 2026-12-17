@@ -813,8 +813,8 @@ const TRANSLATIONS: { [k: string]: { mm: string; en: string } } = {
   scanModeBalanced: { mm: "မျှတစွာ", en: "Balanced" },
   scanModeAccurate: { mm: "တိကျစွာ", en: "Accurate" },
   scanModeHelp: {
-    mm: "မြန်ဆန်စွာ = မော်ဒယ်သေးဖြင့် ဖတ်သည် (အမြန်ဆုံး၊ စာလုံးသေးလျှင် မှားနိုင်)။ မျှတစွာ = ပုံမှန် (အကြံပြုထားသည်)။ တိကျစွာ = ပိုစဉ်းစားစေသည် (နှေးသည်၊ ပုံမှုန်လျှင် သင့်တော်သည်)။",
-    en: "Fast = lite model, quickest (may misread tiny text). Balanced = recommended default. Accurate = more reasoning, slower, best for blurry photos.",
+    mm: "မြန်ဆန်စွာ = ပုံအရွယ်အစား ချုံ့ပြီး ၁ ကြိမ်တည်း အမြန်ဖတ်သည် (အမြန်ဆုံး)။ မျှတစွာ = အသင်းအမည် ၂ ထပ် စစ်ဆေးမှုကို တပြိုင်နက်တည်း လုပ်ဆောင်သည် (အကြံပြုထားသည်)။ တိကျစွာ = အမြင့်ဆုံး ကြည်လင်မှုနှင့် နက်နဲသော တွေးခေါ်မှုဖြင့် ဖတ်သည် (ပုံမှုန်လျှင် သင့်တော်သည်)။",
+    en: "Fast = compact image + single pass, quickest. Balanced = parallel 2-pass name check (recommended). Accurate = full resolution + deeper reasoning, best for blurry sheets.",
   },
   baselineSave: { mm: "မူလကြေး သိမ်းမည်", en: "Save Baseline" },
   baselineSaved: {
@@ -893,12 +893,15 @@ export default function App() {
    *  the green "saved" message is visible and the edit feels finished. */
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
+  const [modelVisionOnly, setModelVisionOnly] = useState(false);
   const filteredOpenRouterModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
-    return q
-      ? openRouterModels.filter((m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q))
-      : openRouterModels;
-  }, [openRouterModels, modelSearch]);
+    return openRouterModels.filter((m) => {
+      if (modelVisionOnly && !m.vision) return false;
+      if (!q) return true;
+      return m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q);
+    });
+  }, [openRouterModels, modelSearch, modelVisionOnly]);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   const customApiKey = apiProvider === "openrouter" ? openRouterApiKey : geminiApiKey;
@@ -1438,8 +1441,11 @@ export default function App() {
   // base64 inside JSON (+33%). Keep the encoded payload comfortably below it.
   const MAX_SCAN_IMAGE_BYTES = 3_200_000;
 
-  const optimizeScanImage = (file: File): Promise<string> =>
+  const optimizeScanImage = (file: File, mode: "fast" | "balanced" | "accurate" = scanMode): Promise<string> =>
     new Promise((resolve) => {
+      const maxSide = mode === "fast" ? 2200 : MAX_SCAN_IMAGE_SIDE;
+      const minWidth = mode === "fast" ? 1280 : MIN_SCAN_IMAGE_WIDTH;
+      const initialQuality = mode === "fast" ? 0.78 : 0.85;
       const fallbackToOriginal = () => {
         const reader = new FileReader();
         reader.onloadend = () => resolve(reader.result as string);
@@ -1457,17 +1463,17 @@ export default function App() {
         const w = img.naturalWidth;
         const h = img.naturalHeight;
         const longestSide = Math.max(w, h);
-        const needsResize = longestSide > MAX_SCAN_IMAGE_SIDE;
-        const needsReencode = needsResize || file.size > 1_500_000;
+        const needsResize = longestSide > maxSide;
+        const needsReencode = needsResize || file.size > (mode === "fast" ? 900_000 : 1_500_000);
         if (!needsReencode) {
           URL.revokeObjectURL(objectUrl);
           fallbackToOriginal();
           return;
         }
-        let scale = needsResize ? MAX_SCAN_IMAGE_SIDE / longestSide : 1;
+        let scale = needsResize ? maxSide / longestSide : 1;
         // Never let a tall sheet narrow below the readable width.
-        if (w * scale < MIN_SCAN_IMAGE_WIDTH) {
-          scale = Math.min(1, MIN_SCAN_IMAGE_WIDTH / w);
+        if (w * scale < minWidth) {
+          scale = Math.min(1, minWidth / w);
         }
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(w * scale);
@@ -1504,7 +1510,7 @@ export default function App() {
                 );
               });
 
-            let dataUrl = await encode(0.85);
+            let dataUrl = await encode(initialQuality);
             if (dataUrl.length > MAX_SCAN_IMAGE_BYTES) {
               dataUrl = await encode(0.72);
             }
@@ -1558,20 +1564,37 @@ export default function App() {
   };
 
   const executeScan = async (image: string | null, text: string, type: "local" | "online") => {
-    const response = await fetch("/api/scan-sheet", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        image,
-        text,
-        type,
-        customApiKey,
-        apiProvider,
-        openRouterEndpoint,
-        openRouterModel,
-        scanMode,
-      }),
-    });
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 65_000);
+    let response: Response;
+    try {
+      response = await fetch("/api/scan-sheet", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          image,
+          text,
+          type,
+          customApiKey,
+          apiProvider,
+          openRouterEndpoint,
+          openRouterModel,
+          scanMode,
+        }),
+        signal: controller.signal,
+      });
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        throw new Error(
+          language === "mm"
+            ? "Scan ဖတ်ချိန် ၆၅ စက္ကန့် ကျော်သွားပါသည် — Fast mode သို့ ပြောင်းစမ်းပါ သို့မဟုတ် ထပ်မံကြိုးစားပါ။"
+            : "Scan timed out after 65s — try Fast mode or retry."
+        );
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timeout);
+    }
     const { data, raw } = await readJson(response);
     if (!data) throw new Error(describeBadResponse(response, raw));
     if (!response.ok) throw new Error(data.error || `Failed to scan ${type} sheet`);
@@ -2003,11 +2026,18 @@ export default function App() {
       return;
     }
     if (teamSuggestions.length > 0 && !window.confirm(language === "mm" ? "လက်ရှိ စာရင်းကို AI အကြံပြုစာရင်းအသစ်ဖြင့် အစားထိုးမလား။" : "Replace the current draft with a new AI list?")) return;
-    // When generation is requested without a provider choice, prefer a
-    // configured OpenRouter key. The Gemini free tier can run out of quota
-    // while OpenRouter is still available.
-    const providerToUse = providerOverride || (teamProviderInfo?.serverOpenRouterConfigured ? "openrouter" : apiProvider);
-    const keyForProvider = providerToUse === "openrouter" && teamProviderInfo?.serverOpenRouterConfigured ? "" : customApiKey;
+    // Honor the user's explicit OpenRouter selection (and custom OpenRouter key)
+    // in Settings; only auto-switch to server OpenRouter when the user has not
+    // provided their own Gemini key.
+    const providerToUse =
+      providerOverride ||
+      (apiProvider === "openrouter"
+        ? "openrouter"
+        : teamProviderInfo?.serverOpenRouterConfigured && !geminiApiKey.trim()
+          ? "openrouter"
+          : apiProvider);
+    const keyForProvider =
+      providerToUse === "openrouter" ? openRouterApiKey.trim() : geminiApiKey.trim();
     setTeamGenerationLoading(true);
     setTeamGenerationError(null);
     setTeamSaveError(null);
@@ -5183,8 +5213,8 @@ export default function App() {
                         />
                         <p className={`mt-1 text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                           {language === "mm"
-                            ? "ဥပမာ: google/gemini-3.8-flash, openai/gpt-4o-mini, anthropic/claude-sonnet-4.6 — Scan အတွက် (image) အမှတ်အသားပါသော model ရွေးပါ"
-                            : "e.g. google/gemini-3.8-flash, openai/gpt-4o-mini, anthropic/claude-sonnet-4.6 — pick a model marked (image) for scanning"}
+                            ? "ဥပမာ: google/gemini-3.8-flash, openai/gpt-4o-mini, anthropic/claude-sonnet-4.6 — ပုံ Scan အတွက် (image) အမှတ်အသားပါသော model ရွေးပါ (အသင်းအမည်စာရင်းနှင့် Compare အတွက် model အားလုံး သုံးနိုင်သည်)"
+                            : "e.g. google/gemini-3.8-flash, openai/gpt-4o-mini, anthropic/claude-sonnet-4.6 — pick (image) models for image scans; all models work for Team Names & Compare"}
                         </p>
                         <div className="mt-2.5 flex flex-wrap items-center gap-2">
                           <button
@@ -5207,39 +5237,63 @@ export default function App() {
                                 isLight ? "bg-slate-50 border-slate-200" : "bg-slate-950 border-slate-800"
                               }`}
                             >
-                              <div className={`relative p-2 border-b ${isLight ? "border-slate-200" : "border-slate-800"}`}>
-                                <Search className="absolute left-5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-                                <input
-                                  type="text"
-                                  value={modelSearch}
-                                  onChange={(e) => setModelSearch(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                      e.preventDefault();
-                                      // Quick-pick: Enter in the search box saves
-                                      // the first matching model, so the user does
-                                      // not have to scroll and click a row first.
-                                      // Read the live input value instead of the
-                                      // memo so a fast keypress cannot save a
-                                      // result from the previous query.
-                                      const query = e.currentTarget.value.trim().toLowerCase();
-                                      const firstMatch = query
-                                        ? openRouterModels.find(
-                                            (m) =>
-                                              m.id.toLowerCase().includes(query) ||
-                                              m.name.toLowerCase().includes(query)
-                                          )
-                                        : undefined;
-                                      handleSaveApiSettings(firstMatch?.id);
-                                    }
-                                  }}
-                                  placeholder={language === "mm" ? "Model ရှာရန်..." : "Search models..."}
-                                  className={`w-full rounded-lg pl-9 pr-3 py-2 text-sm border font-mono outline-none ${
-                                    isLight
-                                      ? "bg-white border-slate-200 text-slate-900"
-                                      : "bg-slate-900 border-slate-800 text-slate-100"
-                                  }`}
-                                />
+                              <div className={`flex flex-wrap items-center gap-2 p-2 border-b ${isLight ? "border-slate-200" : "border-slate-800"}`}>
+                                <div className="relative flex-1 min-w-[180px]">
+                                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+                                  <input
+                                    type="text"
+                                    value={modelSearch}
+                                    onChange={(e) => setModelSearch(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") {
+                                        e.preventDefault();
+                                        const query = e.currentTarget.value.trim().toLowerCase();
+                                        const firstMatch = query
+                                          ? openRouterModels.find(
+                                              (m) =>
+                                                (!modelVisionOnly || m.vision) &&
+                                                (m.id.toLowerCase().includes(query) || m.name.toLowerCase().includes(query))
+                                            )
+                                          : undefined;
+                                        handleSaveApiSettings(firstMatch?.id);
+                                      }
+                                    }}
+                                    placeholder={language === "mm" ? "Model ရှာရန်..." : "Search models..."}
+                                    className={`w-full rounded-lg pl-9 pr-3 py-2 text-sm border font-mono outline-none ${
+                                      isLight
+                                        ? "bg-white border-slate-200 text-slate-900"
+                                        : "bg-slate-900 border-slate-800 text-slate-100"
+                                    }`}
+                                  />
+                                </div>
+                                <div className={`inline-flex rounded-lg p-0.5 border text-xs font-semibold ${isLight ? "bg-slate-100 border-slate-200" : "bg-slate-900 border-slate-800"}`}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setModelVisionOnly(false)}
+                                    className={`px-2.5 py-1 rounded-md transition ${
+                                      !modelVisionOnly
+                                        ? "bg-emerald-500 text-slate-950"
+                                        : isLight
+                                          ? "text-slate-600 hover:text-slate-900"
+                                          : "text-slate-400 hover:text-slate-200"
+                                    }`}
+                                  >
+                                    {language === "mm" ? "အားလုံး" : "All"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setModelVisionOnly(true)}
+                                    className={`px-2.5 py-1 rounded-md transition ${
+                                      modelVisionOnly
+                                        ? "bg-sky-500 text-slate-950"
+                                        : isLight
+                                          ? "text-slate-600 hover:text-slate-900"
+                                          : "text-slate-400 hover:text-slate-200"
+                                    }`}
+                                  >
+                                    image only
+                                  </button>
+                                </div>
                               </div>
                               <div className="model-picker-list max-h-60 overflow-y-auto p-1">
                                 {filteredOpenRouterModels.length === 0 ? (

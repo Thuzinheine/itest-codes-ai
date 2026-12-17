@@ -491,27 +491,36 @@ type ScanMode = "fast" | "balanced" | "accurate";
 // "accurate" spends thinking tokens on the full flash model for hard-to-read
 // sheets. Measured on a real sheet: 3.8-flash with low thinking answered in
 // 29–49s, which a lite model avoids entirely.
-const SCAN_MODE_PRESETS: Record<ScanMode, { models: string[]; thinkingLevel: string; fastFallback: boolean }> = {
+const SCAN_MODE_PRESETS: Record<
+  ScanMode,
+  { models: string[]; thinkingLevel: string; fastFallback: boolean; hedgeMs: number; runNameCheck: boolean }
+> = {
   fast: {
-    models: ["gemini-3.5-flash-lite", "gemini-3.6-flash"],
+    models: ["gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.6-flash"],
     thinkingLevel: "minimal",
     fastFallback: true,
+    hedgeMs: 4500,
+    runNameCheck: false,
   },
   balanced: {
-    models: ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"],
+    models: ["gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.8-flash"],
     thinkingLevel: "minimal",
     fastFallback: true,
+    hedgeMs: 8000,
+    runNameCheck: true,
   },
   accurate: {
-    models: ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"],
+    models: ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.5-flash-lite"],
     thinkingLevel: "medium",
-    fastFallback: false,
+    fastFallback: true,
+    hedgeMs: 12000,
+    runNameCheck: true,
   },
 };
 
 // A lite model that drags still triggers the "Fast" fallback of the next model
 // in the chain, so a single slow model can never hold the whole scan.
-const FAILOVER_AFTER_MS = Math.max(5000, Number(process.env.SCAN_MODEL_FAILOVER_MS || 15000));
+const FAILOVER_AFTER_MS = Math.max(4000, Number(process.env.SCAN_MODEL_FAILOVER_MS || 8000));
 
 function resolveScanMode(value?: string): ScanMode {
   const mode = String(value || "").toLowerCase();
@@ -781,9 +790,15 @@ function isFreeOpenRouterModel(modelId: string): boolean {
  */
 function modelAcceptsImages(modelId: string): boolean {
   const id = String(modelId || "").trim().toLowerCase();
-  if (id === "openrouter/free" || id === "openrouter/auto") return true; // routes to a vision model
-  if (/vision|vl\b|gemma-3|\bgemini\b|\bgpt-4o\b|\bclaude\b|pixtral|llava|qwen2\.5-vl|qwen3-vl|-vl-|llama-4-(scout|maverick)|mistral-small|internvl|glm-4v|step-1o|minicpm|nanonets|moondream/.test(id)) return true;
-  return !/deepseek|llama-3\.(1|2|3)-|qwen[23]-(7b|14b|32b|72b|235b)|mistral-7b|mixtral|phi-|gemma-2|hermes|dolphin|nous/i.test(id);
+  if (id === "openrouter/free" || id === "openrouter/auto") return true;
+  if (
+    /vision|vl\b|gemma-[34]|\bgemini\b|\bgpt-[45]|\bo[34]-|\bclaude-(3|4|sonnet|opus|haiku)|pixtral|llava|qwen2\.5-vl|qwen3-vl|qwen-vl|-vl-|llama-4|grok-2-vision|grok-4|mistral-small-3|internvl|glm-4v|kimi-vl|step-1o|minicpm|nanonets|moondream/.test(
+      id
+    )
+  ) {
+    return true;
+  }
+  return !/deepseek|llama-3\.(1|2|3)-(?!.*vision)|qwen[23]-(7b|14b|32b|72b|235b)|mistral-7b|mixtral|phi-|gemma-2|hermes|dolphin|nous/i.test(id);
 }
 function extractOpenRouterContent(data: any): string {
   const content = data?.choices?.[0]?.message?.content;
@@ -798,16 +813,15 @@ function extractOpenRouterContent(data: any): string {
 
 /** OpenRouter model chains. Free chains are tried first for the free tier. */
 const OPENROUTER_FREE_FALLBACKS = [
-  "deepseek-v4.1-flash-1214-free",
   "openrouter/free",
   "google/gemma-3-27b-it:free",
-  "meta-llama/llama-3.2-11b-vision-instruct:free",
   "qwen/qwen2.5-vl-72b-instruct:free",
+  "meta-llama/llama-3.2-11b-vision-instruct:free",
 ];
 const OPENROUTER_PAID_FALLBACKS = [
   "google/gemini-2.5-flash",
-  "google/gemini-2.0-flash-001",
   "openai/gpt-4o-mini",
+  "anthropic/claude-3.5-sonnet",
 ];
 
 /**
@@ -842,10 +856,22 @@ async function callOpenRouterModel(opts: {
   timeoutMs: number;
   initialDisableReasoning: boolean;
   effectiveEffort: "low" | "medium" | "high";
+  jsonMode?: boolean;
 }): Promise<string> {
-  const { apiKey, messages, model, targetUrl, maxTokens, timeoutMs, initialDisableReasoning, effectiveEffort } = opts;
-  const attempt = async (disableReasoning: boolean) => {
+  const { apiKey, messages, model, targetUrl, maxTokens, timeoutMs, initialDisableReasoning, effectiveEffort, jsonMode = true } = opts;
+  const attempt = async (disableReasoning: boolean, useJsonFormat: boolean, omitReasoning = false) => {
     let resp: Response;
+    const body: Record<string, any> = {
+      model,
+      messages,
+      max_tokens: maxTokens,
+    };
+    if (useJsonFormat) {
+      body.response_format = { type: "json_object" };
+    }
+    if (!omitReasoning) {
+      body.reasoning = disableReasoning ? { enabled: false } : { effort: effectiveEffort };
+    }
     try {
       resp = await fetch(targetUrl, {
         method: "POST",
@@ -853,15 +879,7 @@ async function callOpenRouterModel(opts: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
         },
-        body: JSON.stringify({
-          model,
-          messages,
-          max_tokens: maxTokens,
-          response_format: { type: "json_object" },
-          // OpenRouter's unified reasoning control; providers that don't
-          // support it ignore the field instead of failing the request.
-          reasoning: disableReasoning ? { enabled: false } : { effort: effectiveEffort },
-        }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (fetchErr: any) {
@@ -891,30 +909,35 @@ async function callOpenRouterModel(opts: {
   };
 
   let data: any;
+  let usedJsonFormat = jsonMode;
+  let omittedReasoning = false;
   try {
-    data = await attempt(initialDisableReasoning);
+    data = await attempt(initialDisableReasoning, usedJsonFormat, omittedReasoning);
   } catch (err: any) {
-    // Some endpoints (e.g. Meta's paid Muse models) refuse the request
-    // outright when reasoning is disabled. Honour their requirement instead
-    // of surfacing a 400 the user cannot act on.
-    if (initialDisableReasoning && err?.status === 400 && /reasoning is mandatory/i.test(err.message)) {
-      data = await attempt(false);
+    const msg = String(err?.message || "");
+    if (err?.status === 400 && !/insufficient|credits|balance|context length|maximum context/i.test(msg)) {
+      if (/reasoning is mandatory/i.test(msg)) {
+        data = await attempt(false, usedJsonFormat, false);
+      } else {
+        // Many OpenRouter providers (Claude, Llama, Gemma, DeepSeek, custom endpoints)
+        // reject `response_format: { type: "json_object" }` or `reasoning` with HTTP 400.
+        usedJsonFormat = false;
+        omittedReasoning = true;
+        data = await attempt(true, false, true);
+      }
     } else {
       throw err;
     }
   }
 
   let content = extractOpenRouterContent(data);
-  if (!content && !initialDisableReasoning) {
+  if (!content && !initialDisableReasoning && !omittedReasoning) {
     // Reasoning ate the whole token budget and left finish_reason "length" with
     // no text. One retry without reasoning is far cheaper than failing.
     try {
-      data = await attempt(true);
+      data = await attempt(true, usedJsonFormat, false);
       content = extractOpenRouterContent(data);
     } catch (retryErr: any) {
-      // A model that requires reasoning will refuse this retry; keep the
-      // original finish_reason/token counts in that case so the error below
-      // still explains that the thinking used up the budget.
       const mandatory = retryErr?.status === 400 && /reasoning is mandatory/i.test(String(retryErr?.message || ""));
       if (!mandatory) throw retryErr;
     }
@@ -942,31 +965,20 @@ async function callOpenRouter(
   messages: Array<{ role: string; content: any }>,
   model = DEFAULT_OPENROUTER_MODEL,
   endpointUrl = DEFAULT_OPENROUTER_ENDPOINT,
-  reasoningEffort: "low" | "medium" | "high" = "low"
+  reasoningEffort: "low" | "medium" | "high" = "low",
+  options: { timeoutMs?: number; totalBudgetMs?: number; jsonMode?: boolean } = {}
 ): Promise<string> {
   const targetUrl = resolveOpenRouterEndpoint(endpointUrl);
   await assertSafeEndpoint(targetUrl);
   const selectedModel = resolveOpenRouterModel(model);
 
-  // Without a cap OpenRouter assumes the model's full output window (e.g.
-  // 65k) when it checks the balance, so a paid model can be rejected with 402
-  // even though a scan only needs a few thousand tokens. 16k covers a long
-  // sheet plus reasoning and keeps an accidental bill small.
   const configuredMaxTokens = Number(process.env.OPENROUTER_MAX_TOKENS || 16000);
   const maxTokens = Number.isFinite(configuredMaxTokens) && configuredMaxTokens > 0 ? configuredMaxTokens : 16000;
 
-  // A 60s per-model timeout, like before, but the total budget is bounded so
-  // three slow models cannot hold the request for three minutes.
-  const configuredCallTimeout = Number(process.env.OPENROUTER_TIMEOUT_MS || 30000);
+  const configuredCallTimeout = Number(options.timeoutMs || process.env.OPENROUTER_TIMEOUT_MS || 30000);
   const callTimeoutMs = Number.isFinite(configuredCallTimeout) && configuredCallTimeout > 0 ? configuredCallTimeout : 30000;
-  const totalBudgetMs = Number(process.env.SCAN_TIMEOUT_MS || 55000);
+  const totalBudgetMs = Number(options.totalBudgetMs || process.env.SCAN_TIMEOUT_MS || 55000);
 
-  // Reasoning is the difference between a 2-second answer and a 100-second
-  // empty one on free models: Nemotron VL spent ~3.9k reasoning tokens on a
-  // one-line question and once burned the whole 16k cap before writing any
-  // JSON. Free variants therefore run with reasoning off, while paid ones keep
-  // the requested effort. OPENROUTER_REASONING=off|low|medium|high overrides
-  // both, for anyone who wants to trade speed for deeper thinking.
   const reasoningOverride = String(process.env.OPENROUTER_REASONING || "").trim().toLowerCase();
   const effortOverride = ["low", "medium", "high"].includes(reasoningOverride)
     ? (reasoningOverride as "low" | "medium" | "high")
@@ -983,9 +995,6 @@ async function callOpenRouter(
 
   for (let index = 0; index < chain.length; index += 1) {
     const model = chain[index];
-    // A text-only model cannot read a photo; skip it rather than wait for a
-    // rejection. This also keeps a free chain from burning the budget on a
-    // model that was never going to answer.
     if (hasImage && index > 0 && !modelAcceptsImages(model)) {
       console.warn(`[openrouter] skipping ${model}: text-only model, the request has an image`);
       continue;
@@ -999,7 +1008,7 @@ async function callOpenRouter(
         ? true
         : effortOverride
         ? false
-        : isFreeOpenRouterModel(model);
+        : isFreeOpenRouterModel(model) || effectiveEffort === "low";
     try {
       const content = await callOpenRouterModel({
         apiKey,
@@ -1010,6 +1019,7 @@ async function callOpenRouter(
         timeoutMs,
         initialDisableReasoning,
         effectiveEffort,
+        jsonMode: options.jsonMode ?? true,
       });
       if (model !== chain[0]) {
         console.log(`[openrouter] ${chain[0]} failed, answered by fallback model ${model} after ${Date.now() - startedAt}ms`);
@@ -1017,9 +1027,12 @@ async function callOpenRouter(
       return content;
     } catch (err: any) {
       lastError = err;
-      if (err?.fatal) break; // network down: another model will not help
-      const retryable = err?.status === 504 || err?.retryable === true;
-      if (!retryable) break; // 400/401/402 — the request itself is wrong
+      if (err?.fatal) break;
+      const imageRejected =
+        hasImage &&
+        /image|vision|multimodal|does not support/i.test(String(err?.message || ""));
+      const retryable = err?.status === 504 || err?.status === 404 || err?.retryable === true || imageRejected;
+      if (!retryable) break;
       if (index < chain.length - 1) {
         console.warn(
           `[openrouter] ${model} failed after ${Date.now() - startedAt}ms (${String(err?.message || err).slice(0, 120)}); trying ${chain[index + 1]}`
@@ -1029,9 +1042,6 @@ async function callOpenRouter(
   }
 
   if (lastError && tried.length > 1) {
-    // Name every model that was tried so the next step is obvious: a timeout
-    // on the first one followed by a fallback is not the same as all of them
-    // failing, and the old message only ever mentioned one model.
     const suffix = ` (tried: ${tried.join(" → ")})`;
     const wrapped: any = new Error(`${String(lastError.message || lastError).slice(0, 300)}${suffix}`);
     wrapped.status = lastError.status;
@@ -1407,7 +1417,8 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
           ],
           openRouterModel,
           openRouterEndpoint,
-          "low"
+          "low",
+          { timeoutMs: 25_000, totalBudgetMs: 48_000 }
         );
       } else {
         const key = resolveGeminiKey(customApiKey);
@@ -1456,26 +1467,25 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
       }
       let parsed: any;
       try {
-        parsed = JSON.parse(normalizedRaw);
+        parsed = parseJsonStrict(normalizedRaw, "team list");
       } catch {
-        const fenced = normalizedRaw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-        if (!fenced) {
-          return res.status(502).json({ error: "AI မှ စာရင်းကို ဖတ်ရှုနိုင်သော ပုံစံဖြင့် မရရှိပါ။ ထပ်မံကြိုးစားပါ။" });
-        }
-        try {
-          parsed = JSON.parse(fenced[1].trim());
-        } catch {
-          return res.status(502).json({ error: "AI မှ စာရင်းကို ဖတ်ရှုနိုင်သော ပုံစံဖြင့် မရရှိပါ။ ထပ်မံကြိုးစားပါ။" });
-        }
+        return res.status(502).json({ error: "AI မှ စာရင်းကို ဖတ်ရှုနိုင်သော ပုံစံဖြင့် မရရှိပါ။ ထပ်မံကြိုးစားပါ။" });
       }
-      if (!Array.isArray(parsed?.teams) || parsed.teams.length < 1 || parsed.teams.length > 200) {
+      const rawTeams = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.teams)
+        ? parsed.teams
+        : Array.isArray(parsed?.clubs)
+        ? parsed.clubs
+        : null;
+      if (!Array.isArray(rawTeams) || rawTeams.length < 1 || rawTeams.length > 200) {
         return res.status(502).json({ error: "AI စာရင်းတွင် အသင်းအရေအတွက် မမှန်ပါ။" });
       }
       const englishKeys = new Set<string>();
       const teams: Array<{ name: string; burmese: string; aliases: string[] }> = [];
-      for (const item of parsed.teams) {
-        const name = String(item?.name || "").normalize("NFC").replace(/\s+/g, " ").trim();
-        const burmese = String(item?.burmese || "").normalize("NFC").replace(/\s+/g, " ").trim();
+      for (const item of rawTeams) {
+        const name = String(item?.name ?? item?.english ?? item?.club ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
+        const burmese = String(item?.burmese ?? item?.myanmar ?? item?.mm ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
         if (!name || name.length > 120 || !/[A-Za-z]/.test(name) || /^[=+\-@]/.test(name)) continue;
         if (!burmese || burmese.length > 120 || !/[\u1000-\u109F]/.test(burmese) || /^[=+\-@]/.test(burmese)) continue;
         const key = name.toLocaleLowerCase();
@@ -1483,6 +1493,8 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
         englishKeys.add(key);
         const rawAliases = Array.isArray(item?.aliases)
           ? item.aliases
+          : Array.isArray(item?.otherNames)
+          ? item.otherNames
           : typeof item?.aliases === "string"
           ? item.aliases.split(/[;,]/)
           : [];
@@ -1873,9 +1885,11 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
       const preset =
         sheetType === "local" && mode === "balanced"
           ? {
-              models: ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+              models: ["gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.8-flash"],
               thinkingLevel: "low",
               fastFallback: basePreset.fastFallback,
+              hedgeMs: basePreset.hedgeMs,
+              runNameCheck: basePreset.runNameCheck,
             }
           : basePreset;
       const geminiThinkingLevel = preset.thinkingLevel;
@@ -2105,18 +2119,12 @@ CRITICAL ACCURACY RULES:
       const prompt = sheetType === "online" ? onlinePrompt : localPrompt;
 
       let rawResponseText = "";
-      let geminiAi: any = null;
-      let geminiModelChain: string[] = [];
+      let parallelNameCheckPromise: Promise<Map<number, { homeTeam: string; awayTeam: string }> | null> | null = null;
 
-      // On a Local sheet the team names get a second, independent read after
-      // the main pass. Reserve its slice of the budget up front so a slow main
-      // pass cannot starve it.
-      const totalScanBudgetMs = Number(process.env.SCAN_TIMEOUT_MS || 50000);
+      const totalScanBudgetMs = Number(process.env.SCAN_TIMEOUT_MS || 55000);
       const nameCheckMs = Number(process.env.NAME_CHECK_TIMEOUT_MS || 18000);
-      const reserveForNameCheck = sheetType === "local" && nameCheckMs > 0 ? Math.min(nameCheckMs, 18000) : 0;
-      const mainScanBudgetMs = reserveForNameCheck
-        ? Math.max(15000, totalScanBudgetMs - reserveForNameCheck)
-        : totalScanBudgetMs;
+      const shouldRunNameCheck = sheetType === "local" && Boolean(image) && preset.runNameCheck && nameCheckMs > 0;
+      const mainScanBudgetMs = totalScanBudgetMs;
 
       if (apiProvider === "openrouter") {
         const openRouterKey = resolveOpenRouterKey(customApiKey);
@@ -2126,12 +2134,57 @@ CRITICAL ACCURACY RULES:
           });
         }
 
+        const resolvedOrModel = resolveOpenRouterModel(openRouterModel);
         const contentParts: any[] = [{ type: "text", text: prompt }];
         if (image) {
           contentParts.push({ type: "image_url", image_url: { url: image } });
         }
         if (text && text.trim()) {
           contentParts.push({ type: "text", text: `${sheetType.toUpperCase()} text notes:\n${text}` });
+        }
+
+        const openRouterCallTimeoutMs = mode === "fast" ? 18_000 : mode === "balanced" ? 28_000 : 38_000;
+        if (shouldRunNameCheck && image && !isFreeOpenRouterModel(resolvedOrModel)) {
+          parallelNameCheckPromise = callOpenRouter(
+            openRouterKey,
+            [
+              {
+                role: "system",
+                content: "You read team-name cells from a Burmese football odds sheet. Output ONLY valid JSON.",
+              },
+              {
+                role: "user",
+                content: [
+                  { type: "text", text: localNamesPrompt },
+                  { type: "image_url", image_url: { url: image } },
+                ],
+              },
+            ],
+            resolvedOrModel,
+            openRouterEndpoint,
+            "low",
+            { timeoutMs: Math.min(nameCheckMs, 18_000), totalBudgetMs: Math.min(nameCheckMs + 4000, 22_000) }
+          )
+            .then((nameRaw) => {
+              const nameParsed = parseJsonStrict(nameRaw, "local name check");
+              const alt = new Map<number, { homeTeam: string; awayTeam: string }>();
+              if (Array.isArray(nameParsed?.names)) {
+                nameParsed.names.forEach((entry: any) => {
+                  const idx = Number(entry?.index);
+                  if (Number.isInteger(idx) && idx >= 0) {
+                    alt.set(idx, {
+                      homeTeam: String(entry?.homeTeam ?? "").trim(),
+                      awayTeam: String(entry?.awayTeam ?? "").trim(),
+                    });
+                  }
+                });
+              }
+              return alt.size > 0 ? alt : null;
+            })
+            .catch((nameErr: any) => {
+              console.warn("[scan/openrouter] parallel name check skipped:", String(nameErr?.message || nameErr).slice(0, 200));
+              return null;
+            });
         }
 
         rawResponseText = await callOpenRouter(
@@ -2143,11 +2196,12 @@ CRITICAL ACCURACY RULES:
             },
             { role: "user", content: contentParts },
           ],
-          resolveOpenRouterModel(openRouterModel),
+          resolvedOrModel,
           openRouterEndpoint,
-          openRouterEffort
+          openRouterEffort,
+          { timeoutMs: openRouterCallTimeoutMs, totalBudgetMs: mainScanBudgetMs }
         );
-        console.log(`[scan ${sheetType}/${mode}] completed via ${apiProvider} in ${Date.now() - scanStartedAt}ms`);
+        console.log(`[scan ${sheetType}/${mode}] completed via ${apiProvider} (${resolvedOrModel}) in ${Date.now() - scanStartedAt}ms`);
       } else {
         const geminiKey = resolveGeminiKey(customApiKey);
         if (!geminiKey) {
@@ -2158,7 +2212,6 @@ CRITICAL ACCURACY RULES:
 
         const { GoogleGenAI } = await import("@google/genai");
         const ai = new GoogleGenAI({ apiKey: geminiKey });
-        geminiAi = ai;
         const contents: any[] = [{ text: prompt }];
 
         if (image) {
@@ -2179,10 +2232,67 @@ CRITICAL ACCURACY RULES:
 
         // Per-sheet preset chain first, then whatever else the key can reach.
         const availableModels = getGeminiModelChain();
-        geminiModelChain = [
+        const geminiModelChain = [
           ...preset.models.filter((m) => availableModels.includes(m)),
           ...availableModels.filter((m) => !preset.models.includes(m)),
         ];
+
+        // Fire second-pass team-name check concurrently in balanced/accurate modes
+        // so it finishes alongside the main OCR pass instead of adding sequential wait.
+        if (shouldRunNameCheck && image) {
+          const mimeMatch = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+          const nameContents: any[] = [
+            { text: localNamesPrompt },
+            {
+              inlineData: {
+                mimeType: mimeMatch ? mimeMatch[1] : "image/png",
+                data: image.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, ""),
+              },
+            },
+            { text: "[Above is LOCAL ODDS SHEET]" },
+          ];
+          const nameModels = getTeamNameModelChain();
+          parallelNameCheckPromise = callGeminiWithRetry(
+            ai,
+            {
+              contents: { parts: nameContents },
+              config: {
+                responseMimeType: "application/json",
+                responseSchema: namesResponseSchema,
+                maxOutputTokens: 8192,
+                systemInstruction:
+                  "You read team-name cells from a Burmese football odds sheet. Output ONLY valid JSON.",
+              },
+            },
+            {
+              models: nameModels,
+              thinkingLevel: mode === "accurate" ? "low" : "minimal",
+              maxRetries: 1,
+              hedgeMs: 4500,
+              totalBudgetMs: Math.min(nameCheckMs + 4000, 22_000),
+            }
+          )
+            .then((nameResponse) => {
+              const nameParsed = parseJsonStrict(nameResponse.text || "", "local name check");
+              const alt = new Map<number, { homeTeam: string; awayTeam: string }>();
+              if (Array.isArray(nameParsed?.names)) {
+                nameParsed.names.forEach((entry: any) => {
+                  const idx = Number(entry?.index);
+                  if (Number.isInteger(idx) && idx >= 0) {
+                    alt.set(idx, {
+                      homeTeam: String(entry?.homeTeam ?? "").trim(),
+                      awayTeam: String(entry?.awayTeam ?? "").trim(),
+                    });
+                  }
+                });
+              }
+              return alt.size > 0 ? alt : null;
+            })
+            .catch((nameErr: any) => {
+              console.warn("[scan] parallel name check skipped:", String(nameErr?.message || nameErr).slice(0, 200));
+              return null;
+            });
+        }
 
         const response = await callGeminiWithRetry(
           ai,
@@ -2191,16 +2301,15 @@ CRITICAL ACCURACY RULES:
             config: {
               responseMimeType: "application/json",
               responseSchema: scanResponseSchema,
+              maxOutputTokens: 16384,
               systemInstruction:
                 "You are an expert OCR parser for football odds sheets. Extract league titles, time, teams, body, G, and odds accurately into structured JSON.",
             },
           },
           {
-            // Use the per-sheet preset chain (Local/balanced starts on a full
-            // flash model), not the generic mode chain.
             models: geminiModelChain,
             thinkingLevel: geminiThinkingLevel,
-            hedgeMs: preset.fastFallback ? FAILOVER_AFTER_MS : undefined,
+            hedgeMs: preset.fastFallback ? preset.hedgeMs : undefined,
             totalBudgetMs: mainScanBudgetMs,
           }
         );
@@ -2216,91 +2325,41 @@ CRITICAL ACCURACY RULES:
       // Normalize every scanned row into the exact 7-column table schema.
       parsed.scannedMatches = normalizeScannedMatches(parsed.scannedMatches, sheetType);
 
-      // ── Second read of the team names ──────────────────────────────────
-      // The odds columns come back identical on a re-scan; the Burmese team
-      // names do not (31 of 44 rows changed on the same image). So the names
-      // get one more look — a small request that reads only the two name cells
-      // — and the two answers are compared. Agreement = trusted. Disagreement
-      // = flagged for the user instead of presenting a guess as fact.
+      // Wait briefly for the parallel team-name second read (already running concurrently).
       let nameCheckRan = false;
-      if (sheetType === "local" && image && geminiAi && parsed.scannedMatches.length > 0 && nameCheckMs > 0) {
-        const remaining = totalScanBudgetMs - (Date.now() - scanStartedAt);
-        if (remaining > 6000) {
-          try {
-            const nameContents: any[] = [{ text: localNamesPrompt }];
-            const mimeMatch = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
-            nameContents.push({
-              inlineData: {
-                mimeType: mimeMatch ? mimeMatch[1] : "image/png",
-                data: image.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, ""),
-              },
+      if (parallelNameCheckPromise && parsed.scannedMatches.length > 0) {
+        try {
+          const remaining = Math.max(1500, totalScanBudgetMs - (Date.now() - scanStartedAt));
+          const alt = await Promise.race([
+            parallelNameCheckPromise,
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(remaining, 8000))),
+          ]);
+          if (alt && alt.size > 0) {
+            nameCheckRan = true;
+            let agree = 0;
+            let differ = 0;
+            parsed.scannedMatches = parsed.scannedMatches.map((row: any, idx: number) => {
+              const second = alt.get(idx);
+              if (!second) return { ...row, nameCheck: "unchecked" };
+              const same =
+                teamNameKey(second.homeTeam) === teamNameKey(row.homeTeam) &&
+                teamNameKey(second.awayTeam) === teamNameKey(row.awayTeam);
+              if (same) agree++;
+              else differ++;
+              return {
+                ...row,
+                nameCheck: same ? "ok" : "diff",
+                nameAltHome: same ? "" : second.homeTeam,
+                nameAltAway: same ? "" : second.awayTeam,
+              };
             });
-            nameContents.push({
-              text: `[Above is LOCAL ODDS SHEET — ${parsed.scannedMatches.length} match rows, index 0 to ${
-                parsed.scannedMatches.length - 1
-              }]`,
-            });
-            const nameResponse = await callGeminiWithRetry(
-              geminiAi,
-              {
-                contents: { parts: nameContents },
-                config: {
-                  responseMimeType: "application/json",
-                  responseSchema: namesResponseSchema,
-                  systemInstruction:
-                    "You read team-name cells from a Burmese football odds sheet. Output ONLY valid JSON.",
-                },
-              },
-              {
-                models: geminiModelChain,
-                thinkingLevel: "low",
-                maxRetries: 1,
-                totalBudgetMs: Math.min(nameCheckMs, remaining - 2000),
-              }
+            console.log(
+              `[scan ${sheetType}/${mode}] name check: ${agree} agree, ${differ} differ ` +
+                `(${Date.now() - scanStartedAt}ms total)`
             );
-            const nameParsed = parseJsonStrict(nameResponse.text || "", "local name check");
-            const alt = new Map<number, { homeTeam: string; awayTeam: string }>();
-            if (Array.isArray(nameParsed.names)) {
-              nameParsed.names.forEach((entry: any) => {
-                const idx = Number(entry?.index);
-                if (Number.isInteger(idx) && idx >= 0 && idx < parsed.scannedMatches.length) {
-                  alt.set(idx, {
-                    homeTeam: String(entry?.homeTeam ?? "").trim(),
-                    awayTeam: String(entry?.awayTeam ?? "").trim(),
-                  });
-                }
-              });
-            }
-            if (alt.size > 0) {
-              nameCheckRan = true;
-              let agree = 0;
-              let differ = 0;
-              parsed.scannedMatches = parsed.scannedMatches.map((row: any, idx: number) => {
-                const second = alt.get(idx);
-                if (!second) return { ...row, nameCheck: "unchecked" };
-                const same =
-                  teamNameKey(second.homeTeam) === teamNameKey(row.homeTeam) &&
-                  teamNameKey(second.awayTeam) === teamNameKey(row.awayTeam);
-                if (same) agree++;
-                else differ++;
-                return {
-                  ...row,
-                  nameCheck: same ? "ok" : "diff",
-                  // Keep the alternate spelling so the UI can show what the
-                  // second read saw instead of hiding the disagreement.
-                  nameAltHome: same ? "" : second.homeTeam,
-                  nameAltAway: same ? "" : second.awayTeam,
-                };
-              });
-              console.log(
-                `[scan ${sheetType}/${mode}] name check: ${agree} agree, ${differ} differ ` +
-                  `(${Date.now() - scanStartedAt}ms total)`
-              );
-            }
-          } catch (nameErr: any) {
-            // A failed second read must never fail the scan itself.
-            console.warn("[scan] name check skipped:", String(nameErr?.message || nameErr).slice(0, 200));
           }
+        } catch (nameErr: any) {
+          console.warn("[scan] name check join skipped:", String(nameErr?.message || nameErr).slice(0, 200));
         }
       }
       if (!nameCheckRan) {
