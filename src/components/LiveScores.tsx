@@ -57,8 +57,18 @@ function shiftDate(isoDate: string, days: number): string {
   return localIsoDate(base);
 }
 
-/** "today" / "yesterday" / a weekday, in the user's language. */
-function describeDate(isoDate: string, language: "mm" | "en"): string {
+/**
+ * Fade behind the strip arrows, so chips dissolve under the button instead of
+ * ending on a hard cut. Kept out of the JSX because the gradient has to run the
+ * opposite way on each side and that reads badly inline.
+ */
+function edgeFade(isLight: boolean, side: "left" | "right"): string {
+  return side === "left"
+    ? `bg-gradient-to-r ${isLight ? "from-white via-white/85" : "from-slate-950 via-slate-950/85"} to-transparent`
+    : `bg-gradient-to-l ${isLight ? "from-white via-white/85" : "from-slate-950 via-slate-950/85"} to-transparent`;
+}
+
+/** "today" / "yesterday" / a weekday, in the user's language. */function describeDate(isoDate: string, language: "mm" | "en"): string {
   const today = localIsoDate(new Date());
   if (isoDate === today) return language === "mm" ? "ယနေ့" : "Today";
   if (isoDate === shiftDate(today, -1)) return language === "mm" ? "မနေ့" : "Yesterday";
@@ -110,6 +120,8 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   /** Crests that returned 404, so the initials badge is used instead. */  const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
   const requestId = useRef(0);
   const chipStripRef = useRef<HTMLDivElement | null>(null);
+  /** Which edges still hide chips, so the arrow buttons only appear when useful. */
+  const [edges, setEdges] = useState({ left: false, right: false });
 
   const copy = useMemo(
     () => ({
@@ -123,6 +135,8 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
       refresh: language === "mm" ? "ပြန်လည်ဆွဲယူမည်" : "Refresh",
       all: language === "mm" ? "အားလုံး" : "All",
       competitionsLabel: language === "mm" ? "ပြိုင်ပွဲ ရွေးချယ်ရန်" : "Filter by competition",
+      scrollLeft: language === "mm" ? "ပြိုင်ပွဲများ ဘယ်ဘက်သို့ ရွှေ့ရန်" : "Scroll competitions left",
+      scrollRight: language === "mm" ? "ပြိုင်ပွဲများ ညာဘက်သို့ ရွှေ့ရန်" : "Scroll competitions right",
       liveOnly: language === "mm" ? "ကစားနေဆဲသာ" : "Live only",
       searchPlaceholder: language === "mm" ? "အသင်းနာမည် ရှာရန်" : "Search team",
       noMatches: language === "mm" ? "ဤရက်တွင် ပွဲမရှိပါ။" : "No fixtures on this day.",
@@ -222,6 +236,16 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   useEffect(() => {
     const strip = chipStripRef.current;
     if (!strip) return;
+
+    const syncEdges = () => {
+      const maxScroll = strip.scrollWidth - strip.clientWidth;
+      setEdges({
+        left: strip.scrollLeft > 4,
+        right: maxScroll > 4 && strip.scrollLeft < maxScroll - 4,
+      });
+    };
+    syncEdges();
+
     const onWheel = (event: WheelEvent) => {
       // Shift+wheel is the browser's own horizontal gesture; leave it alone.
       if (event.shiftKey) return;
@@ -233,11 +257,22 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
       event.preventDefault();
       strip.scrollLeft = next;
     };
+
     strip.addEventListener("wheel", onWheel, { passive: false });
-    return () => strip.removeEventListener("wheel", onWheel);
+    strip.addEventListener("scroll", syncEdges, { passive: true });
+    // Chip widths change with the language and the day's competitions, and a
+    // resize can make the row fit all at once, so both re-check the edges.
+    const observer = new ResizeObserver(syncEdges);
+    observer.observe(strip);
+
+    return () => {
+      strip.removeEventListener("wheel", onWheel);
+      strip.removeEventListener("scroll", syncEdges);
+      observer.disconnect();
+    };
     // The strip only mounts once a day's fixtures exist, so the match list
     // length is what tells this effect to try again.
-  }, [matches.length]);
+  }, [matches.length, language]);
 
   /** Competition chips, ordered by how relevant their fixtures are right now. */
   const leagueChips = useMemo(() => {
@@ -278,6 +313,18 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   }, [visible, leagueChips]);
 
   const liveCount = matches.filter((match) => match.status === "live").length;
+  const canScrollLeft = edges.left;
+  const canScrollRight = edges.right;
+
+  /**
+   * Slide the chip strip by roughly a view (not a chip) so one click reveals
+   * several competitions, matching how arrow buttons behave in other carousels.
+   */
+  const scrollChips = (direction: -1 | 1) => {
+    const strip = chipStripRef.current;
+    if (!strip) return;
+    strip.scrollBy({ left: direction * Math.max(200, strip.clientWidth * 0.7), behavior: "smooth" });
+  };
 
   const card = isLight ? "bg-white border-slate-200" : "bg-slate-900 border-slate-800";
   const muted = isLight ? "text-slate-500" : "text-slate-400";
@@ -484,43 +531,88 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
 
       {/* Competition chips — horizontally scrollable, never wrapping into
           three rows that push the fixtures off the screen.
-          The mouse wheel is routed sideways below: a strip with no visible
-          scrollbar gives a desktop mouse no cue and no way to scroll at all,
-          which is why the chips used to look "locked" on a PC. */}
+          No scrollbar: a visible one reads as dated, and the chips are a filter
+          row, not a table. Instead the mouse wheel is routed sideways below and
+          arrow buttons appear at whichever edge still has hidden chips, so a
+          desktop user gets an obvious control and a phone user just swipes. */}
       {leagueChips.length > 1 && (
-        <div
-          ref={chipStripRef}
-          tabIndex={0}
-          role="group"
-          aria-label={copy.competitionsLabel}
-          className={`-mx-shell flex snap-x gap-2 overflow-x-auto px-shell pb-1 md:mx-0 md:px-0 md:[scrollbar-width:thin] [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-500/40 md:[&::-webkit-scrollbar]:block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 ${
-            isLight ? "[&::-webkit-scrollbar-thumb]:bg-slate-400/60" : ""
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => setLeagueId(null)}
-            className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-sm font-bold transition ${
-              leagueId === null ? chipActive : chipIdle
-            }`}
+        <div className="relative">
+          <div
+            ref={chipStripRef}
+            tabIndex={0}
+            role="group"
+            aria-label={copy.competitionsLabel}
+            className="-mx-shell flex snap-x gap-2 overflow-x-auto px-shell pb-1 md:mx-0 md:px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60"
           >
-            {copy.all}
-            <span className="tabular-nums opacity-70">{matches.length}</span>
-          </button>
-          {leagueChips.map((league) => (
             <button
-              key={league.id}
               type="button"
-              onClick={() => setLeagueId((id) => (id === league.id ? null : league.id))}
+              onClick={() => setLeagueId(null)}
               className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-sm font-bold transition ${
-                leagueId === league.id ? chipActive : chipIdle
+                leagueId === null ? chipActive : chipIdle
               }`}
             >
+              {copy.all}
+              <span className="tabular-nums opacity-70">{matches.length}</span>
+            </button>
+            {leagueChips.map((league) => (
+              <button
+                key={league.id}
+                type="button"
+                onClick={() => setLeagueId((id) => (id === league.id ? null : league.id))}
+                className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-sm font-bold transition ${
+                  leagueId === league.id ? chipActive : chipIdle
+                }`}
+              >
               {league.hasLive && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
               <span className="max-w-[11rem] truncate">{league.name}</span>
               <span className="tabular-nums opacity-70">{league.count}</span>
             </button>
           ))}
+          </div>
+
+          {/* Edge controls: only rendered on the side that still has hidden
+              chips, so an all-visible row stays clean. Fades the chips out
+              under the button instead of cutting them with a hard edge. */}
+          {canScrollLeft && (
+            <button
+              type="button"
+              onClick={() => scrollChips(-1)}
+              aria-label={copy.scrollLeft}
+              className={`absolute inset-y-0 left-0 hidden w-11 items-center justify-start pl-0.5 md:flex ${
+                edgeFade(isLight, "left")
+              }`}
+            >
+              <span
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-full border shadow-sm transition ${
+                  isLight
+                    ? "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                }`}
+              >
+                <ChevronLeft className="h-4 w-4" strokeWidth={2.4} />
+              </span>
+            </button>
+          )}
+          {canScrollRight && (
+            <button
+              type="button"
+              onClick={() => scrollChips(1)}
+              aria-label={copy.scrollRight}
+              className={`absolute inset-y-0 right-0 hidden w-11 items-center justify-end pr-0.5 md:flex ${
+                edgeFade(isLight, "right")
+              }`}
+            >
+              <span
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-full border shadow-sm transition ${
+                  isLight
+                    ? "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                }`}
+              >
+                <ChevronRight className="h-4 w-4" strokeWidth={2.4} />
+              </span>
+            </button>
+          )}
         </div>
       )}
 
