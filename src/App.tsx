@@ -38,13 +38,13 @@ import {
   Download,
   Upload,
   LogOut,
-  FileSpreadsheet,
-  ArrowRightLeft
+  FileSpreadsheet
 } from "lucide-react";
 import type { User } from "firebase/auth";
 import { Sidebar, type AppTab } from "./components/Sidebar";
 import { GlobalSearch, type SearchHit } from "./components/GlobalSearch";
 import { GoogleSignInButton } from "./components/GoogleSignInButton";
+import { BrandLogo } from "./components/BrandLogo";
 import {
   clearGoogleSheetsAccessToken,
   getGoogleSheetsAccessToken,
@@ -2804,6 +2804,10 @@ export default function App() {
           ? language === "mm"
             ? "Browser မှ Popup ကို ပိတ်ထားပါသည်။ Popup ခွင့်ပြုပြီး ထပ်စမ်းပါ။"
             : "Popup was blocked by your browser. Please allow popups and try again."
+          : code === "auth/unauthorized-domain"
+          ? language === "mm"
+            ? `ဤ Domain (${typeof window !== "undefined" ? window.location.hostname : ""}) ကို Firebase Authentication ၏ Authorized domains ထဲတွင် မထည့်ရသေးပါ။ Firebase Console > Authentication > Settings > Authorized domains တွင် ထည့်သွင်းပြီး ထပ်စမ်းပါ။`
+            : `This domain (${typeof window !== "undefined" ? window.location.hostname : ""}) is not in Firebase Authorized domains. Add it under Firebase Console > Authentication > Settings > Authorized domains.`
           : String(err?.message || (language === "mm" ? "Google Sign-In မအောင်မြင်ပါ။" : "Google Sign-In failed."));
       setTeamSaveError(msg);
       setAuthNotice(msg);
@@ -3579,13 +3583,16 @@ export default function App() {
           isLight ? "bg-slate-50 text-slate-900" : "bg-slate-950 text-slate-100"
         }`}
       >
-        <div className="flex flex-col items-center gap-3 text-center">
-          <div className="h-12 w-12 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center shadow-lg shadow-emerald-500/20">
-            <RefreshCw className="w-6 h-6 text-slate-950 animate-spin" />
+        <div className="flex flex-col items-center gap-3.5 text-center">
+          <div className="relative flex items-center justify-center">
+            <BrandLogo size={52} className="drop-shadow-lg" />
           </div>
-          <p className={`text-sm font-medium ${isLight ? "text-slate-600" : "text-slate-300"}`}>
-            {language === "mm" ? "Google အကောင့် အခြေအနေ စစ်ဆေးနေသည်…" : "Checking Google account session…"}
-          </p>
+          <div className="flex items-center gap-2">
+            <RefreshCw className="w-4 h-4 text-emerald-500 animate-spin" />
+            <p className={`text-sm font-medium ${isLight ? "text-slate-600" : "text-slate-300"}`}>
+              {language === "mm" ? "Google အကောင့် အခြေအနေ စစ်ဆေးနေသည်…" : "Checking Google account session…"}
+            </p>
+          </div>
         </div>
       </div>
     );
@@ -3634,9 +3641,7 @@ export default function App() {
         {/* Minimal single-row utility bar */}
         <header className="relative z-10 w-full max-w-6xl mx-auto px-6 sm:px-10 pt-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center shadow-md shadow-emerald-500/20 shrink-0">
-              <ArrowRightLeft className="w-4 h-4 text-slate-950" strokeWidth={2.6} />
-            </div>
+            <BrandLogo size={38} className="shrink-0 drop-shadow-sm" />
             <span className={`text-sm font-bold tracking-tight whitespace-nowrap ${isLight ? "text-slate-900" : "text-white"}`}>
               {t("appName")}
             </span>

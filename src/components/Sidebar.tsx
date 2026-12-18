@@ -19,7 +19,6 @@
 
 import { useState } from "react";
 import {
-  ArrowRightLeft,
   ChevronRight,
   History,
   Key,
@@ -33,6 +32,7 @@ import {
   Users,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { BrandLogo } from "./BrandLogo";
 
 export type AppTab = "dashboard" | "scan" | "compare" | "history" | "teamNames" | "settings";
 
@@ -181,9 +181,7 @@ export function Sidebar({
               collapsed ? "md:opacity-0 md:-translate-x-2 md:pointer-events-none" : "opacity-100 translate-x-0"
             }`}
           >
-            <div className="h-9 w-9 rounded-lg bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center shadow-md shadow-emerald-500/20 shrink-0">
-              <ArrowRightLeft className="w-[18px] h-[18px] text-slate-950" strokeWidth={2.6} />
-            </div>
+            <BrandLogo size={36} className="shrink-0 drop-shadow-sm" />
             <div className="min-w-0">
               <h1
                 className={`font-bold text-[13px] leading-tight truncate ${
