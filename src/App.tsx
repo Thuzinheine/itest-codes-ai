@@ -36,10 +36,55 @@ import {
   List,
   LayoutGrid,
   Download,
-  Upload
+  Upload,
+  LogOut,
+  FileSpreadsheet,
+  ArrowRightLeft
 } from "lucide-react";
+import type { User } from "firebase/auth";
 import { Sidebar, type AppTab } from "./components/Sidebar";
 import { GlobalSearch, type SearchHit } from "./components/GlobalSearch";
+import { GoogleSignInButton } from "./components/GoogleSignInButton";
+import {
+  clearGoogleSheetsAccessToken,
+  getGoogleSheetsAccessToken,
+  initGoogleSheetsAuth,
+  signInWithGoogleSheets,
+  signOutGoogleSheets,
+} from "./lib/googleSheetsAuth";
+import {
+  createTeamRegistrySpreadsheet,
+  extractSpreadsheetId,
+  GoogleAuthExpiredError,
+  saveTeamNamesViaGoogleSheetsApi,
+} from "./lib/googleSheetsClient";
+
+function LoginUserAvatar({
+  photoURL,
+  name,
+  initial,
+}: {
+  photoURL?: string | null;
+  name: string;
+  initial: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <div className="h-10 w-10 rounded-full overflow-hidden border border-emerald-500/40 bg-emerald-500/15 flex items-center justify-center text-sm font-bold text-emerald-500 shrink-0">
+      {photoURL && !failed ? (
+        <img
+          src={photoURL}
+          alt={name}
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <span>{initial}</span>
+      )}
+    </div>
+  );
+}
 
 interface OddsDetail {
   handicap: string;
@@ -549,6 +594,8 @@ const TEAM_UNLOCK_KEY = "odds_team_sheet_unlock_v1";
 const TEAM_SAVE_MODE_KEY = "odds_team_save_mode";
 /** Optional client-side Apps Script Web App URL when not configured on server. */
 const TEAM_WEB_APP_URL_KEY = "odds_team_sheet_web_app_url";
+/** Optional remembered Google Sheet URL/ID (access tokens stay strictly in memory). */
+const GOOGLE_SPREADSHEET_REF_KEY = "odds_google_spreadsheet_ref";
 /** API keys live apart from the rest of the settings so they can default to
  *  session-only storage instead of plaintext localStorage. */
 const SETTINGS_SECRETS_KEY = "odds_app_secrets";
@@ -998,7 +1045,7 @@ function DraftAliasAdder(props: {
  * times per render.
  */
 const TRANSLATIONS: { [k: string]: { mm: string; en: string } } = {
-  appName: { mm: "ဘော်လုံးပွဲ ကြေးတိုက်စစ်", en: "Football Odds Matcher" },
+  appName: { mm: "ဘော်လုံးပွဲ ကြေးတိုက်စနစ်", en: "Football Odds Matcher" },
   appSub: { mm: "သပ်ရပ်သော ကြေးစာရွက် ဇယားစနစ်", en: "Clean Odds Sheet System" },
   dash: { mm: "ပင်မ", en: "Dashboard" },
   scan: { mm: "စကန်ရလဒ်", en: "Scan Result" },
@@ -1244,6 +1291,41 @@ export default function App() {
   const [teamSaveMessage, setTeamSaveMessage] = useState<string | null>(null);
   const [teamSaveFocused, setTeamSaveFocused] = useState(false);
   const teamSaveFocusedRef = useRef(false);
+  const [teamSheetSaveChannel, setTeamSheetSaveChannel] = useState<"google" | "apps_script">("google");
+  const [googleAuthUser, setGoogleAuthUser] = useState<User | null>(null);
+  const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(() => getGoogleSheetsAccessToken());
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [needsAuth, setNeedsAuth] = useState(() => !getGoogleSheetsAccessToken());
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
+  const [creatingGoogleSheet, setCreatingGoogleSheet] = useState(false);
+  const [googleSpreadsheetRef, setGoogleSpreadsheetRef] = useState(() => {
+    try {
+      return localStorage.getItem(GOOGLE_SPREADSHEET_REF_KEY) || "";
+    } catch {
+      return "";
+    }
+  });
+  const [lastSavedSheetUrl, setLastSavedSheetUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const unsubscribe = initGoogleSheetsAuth(
+      (user, token) => {
+        setGoogleAuthUser(user);
+        setGoogleAccessToken(token);
+        setNeedsAuth(false);
+        setIsCheckingAuth(false);
+      },
+      (user) => {
+        setGoogleAuthUser(user);
+        setGoogleAccessToken(null);
+        setNeedsAuth(true);
+        setIsCheckingAuth(false);
+      }
+    );
+    return () => {
+      unsubscribe();
+    };
+  }, []);
   // An unlock issued earlier keeps approved saves working from this browser.
   useEffect(() => {
     try {
@@ -2059,7 +2141,68 @@ export default function App() {
     }
   };
 
+  const downscaleDataUrlForMode = (
+    dataUrl: string | null,
+    mode: "fast" | "balanced" | "accurate"
+  ): Promise<string | null> => {
+    if (!dataUrl || mode === "accurate" || !/^data:image\/[a-z0-9.+-]+;base64,/i.test(dataUrl)) {
+      return Promise.resolve(dataUrl);
+    }
+    const maxSide = mode === "fast" ? 2000 : 2560;
+    const minWidth = mode === "fast" ? 1280 : 1500;
+    const quality = mode === "fast" ? 0.78 : 0.82;
+
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const w = img.naturalWidth;
+        const h = img.naturalHeight;
+        const longestSide = Math.max(w, h);
+        const targetBytes = mode === "fast" ? 750_000 : 1_400_000;
+        const needsResize = longestSide > maxSide;
+        if (!needsResize && dataUrl.length <= targetBytes) {
+          resolve(dataUrl);
+          return;
+        }
+        let scale = needsResize ? maxSide / longestSide : 1;
+        if (w * scale < minWidth) {
+          scale = Math.min(1, minWidth / w);
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(w * scale);
+        canvas.height = Math.round(h * scale);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) {
+              resolve(dataUrl);
+              return;
+            }
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              const resized = String(reader.result || "");
+              resolve(resized && resized.length < dataUrl.length ? resized : dataUrl);
+            };
+            reader.onerror = () => resolve(dataUrl);
+            reader.readAsDataURL(blob);
+          },
+          "image/jpeg",
+          quality
+        );
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+  };
+
   const executeScan = async (image: string | null, text: string, type: "local" | "online") => {
+    const preparedImage = await downscaleDataUrlForMode(image, scanMode);
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 65_000);
     let response: Response;
@@ -2068,7 +2211,7 @@ export default function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          image,
+          image: preparedImage,
           text,
           type,
           customApiKey: apiProvider === "openrouter" ? "" : geminiApiKey,
@@ -2638,6 +2781,77 @@ export default function App() {
       localStorage.setItem(TEAM_SAVE_MODE_KEY, mode);
     } catch {}
   };
+
+  const handleGoogleSheetsSignIn = async () => {
+    if (googleAuthLoading) return;
+    setGoogleAuthLoading(true);
+    setTeamSaveError(null);
+    setAuthNotice(null);
+    try {
+      const { user, accessToken } = await signInWithGoogleSheets();
+      setGoogleAuthUser(user);
+      setGoogleAccessToken(accessToken);
+      setNeedsAuth(false);
+      setIsCheckingAuth(false);
+    } catch (err: any) {
+      const code = String(err?.code || "");
+      const msg =
+        code === "auth/popup-closed-by-user"
+          ? language === "mm"
+            ? "Google Sign-In ဝင်းဒိုးကို ပိတ်လိုက်ပါသည်။"
+            : "Google Sign-In window was closed."
+          : code === "auth/popup-blocked"
+          ? language === "mm"
+            ? "Browser မှ Popup ကို ပိတ်ထားပါသည်။ Popup ခွင့်ပြုပြီး ထပ်စမ်းပါ။"
+            : "Popup was blocked by your browser. Please allow popups and try again."
+          : String(err?.message || (language === "mm" ? "Google Sign-In မအောင်မြင်ပါ။" : "Google Sign-In failed."));
+      setTeamSaveError(msg);
+      setAuthNotice(msg);
+    } finally {
+      setGoogleAuthLoading(false);
+    }
+  };
+
+  const handleGoogleSheetsSignOut = async () => {
+    setTeamSaveError(null);
+    setAuthNotice(null);
+    try {
+      await signOutGoogleSheets();
+    } catch {}
+    setGoogleAuthUser(null);
+    setGoogleAccessToken(null);
+    setNeedsAuth(true);
+  };
+
+  const handleCreateGoogleSheet = async () => {
+    const token = googleAccessToken || getGoogleSheetsAccessToken();
+    if (!token) {
+      setNeedsAuth(true);
+      setAuthNotice(language === "mm" ? "အရင်ဆုံး Google ဖြင့် Sign in ဝင်ပါ။" : "Please sign in with Google first.");
+      return;
+    }
+    if (creatingGoogleSheet) return;
+    setCreatingGoogleSheet(true);
+    setTeamSaveError(null);
+    try {
+      const created = await createTeamRegistrySpreadsheet(token, "Football Team Names Registry");
+      setGoogleSpreadsheetRef(created.spreadsheetUrl);
+      try {
+        localStorage.setItem(GOOGLE_SPREADSHEET_REF_KEY, created.spreadsheetUrl);
+      } catch {}
+    } catch (err: any) {
+      if (err instanceof GoogleAuthExpiredError) {
+        clearGoogleSheetsAccessToken();
+        setGoogleAccessToken(null);
+        setNeedsAuth(true);
+        setAuthNotice(err.message);
+      }
+      setTeamSaveError(String(err?.message || (language === "mm" ? "Google Sheet အသစ် ဖန်တီး၍ မရပါ။" : "Could not create a new Google Sheet.")));
+    } finally {
+      setCreatingGoogleSheet(false);
+    }
+  };
+
   const handleCopyTeamSuggestionsCsv = async () => {
     const league = teamSuggestionsLeague.trim();
     if (!league || !teamSuggestions.length) return;
@@ -2675,12 +2889,74 @@ export default function App() {
       seen.add(key);
       return false;
     });
+
+    if (teamSheetSaveChannel === "google") {
+      const token = googleAccessToken || getGoogleSheetsAccessToken();
+      if (!token) {
+        setNeedsAuth(true);
+        setAuthNotice(
+          language === "mm"
+            ? "Google Sheet ထဲ တိုက်ရိုက်သိမ်းရန် Google Account ဖြင့် Sign in ဝင်ပါ။"
+            : "Sign in with your Google Account to save directly to Google Sheets."
+        );
+        return;
+      }
+      const sheetId = extractSpreadsheetId(googleSpreadsheetRef);
+      if (!sheetId) {
+        setTeamSaveError(
+          language === "mm"
+            ? "သိမ်းမည့် Google Sheet လိပ်စာ (docs.google.com/spreadsheets/d/...) ကို ထည့်ပါ — သို့မဟုတ် “Sheet အသစ် ဖန်တီးမည်” ကို နှိပ်ပါ။"
+            : "Paste a Google Sheet URL (docs.google.com/spreadsheets/d/...) or click “Create new Sheet”."
+        );
+        return;
+      }
+      if (!league || invalid || !teamSuggestions.length) {
+        setTeamSaveError(
+          language === "mm"
+            ? "လိဂ်နှင့် အသင်းတိုင်း၏ အင်္ဂလိပ်/မြန်မာအမည် နှစ်မျိုးလုံး ဖြည့်ထားရမည်။"
+            : "Every team needs both an English and a Burmese name, plus the league."
+        );
+        return;
+      }
+      if (teamSaveFocusedRef.current) return;
+      teamSaveFocusedRef.current = true;
+      setTeamSaveFocused(true);
+      setTeamSaveLoading(true);
+      setTeamSaveError(null);
+      try {
+        localStorage.setItem(GOOGLE_SPREADSHEET_REF_KEY, googleSpreadsheetRef.trim());
+      } catch {}
+      try {
+        const result = await saveTeamNamesViaGoogleSheetsApi(token, googleSpreadsheetRef, league, cleanTeams);
+        setLastSavedSheetUrl(result.spreadsheetUrl);
+        setTeamSaveMessage(
+          language === "mm"
+            ? `"${result.spreadsheetTitle}" Google Sheet ထဲသိမ်းပြီးပါပြီ — အသင်း ${result.addedTeams} သင်း၊ အခြားအမည် ${result.addedAliases} ခု အသစ်ထည့်ခဲ့သည်။`
+            : `Saved to "${result.spreadsheetTitle}" — added ${result.addedTeams} teams and ${result.addedAliases} alternate names.`
+        );
+        setTeamSaveDialogOpen(false);
+      } catch (err: any) {
+        if (err instanceof GoogleAuthExpiredError) {
+          clearGoogleSheetsAccessToken();
+          setGoogleAccessToken(null);
+          setNeedsAuth(true);
+          setAuthNotice(err.message);
+        }
+        setTeamSaveError(String(err?.message || (language === "mm" ? "Google Sheet ထဲသိမ်းမရပါ။" : "Could not save to Google Sheet.")));
+      } finally {
+        setTeamSaveLoading(false);
+        teamSaveFocusedRef.current = false;
+        setTeamSaveFocused(false);
+      }
+      return;
+    }
+
     const customWebAppUrl = teamWebAppUrl.trim();
     if (!sheetWebAppConfigured && !customWebAppUrl) {
       setTeamSaveError(
         language === "mm"
-          ? "Apps Script Web App လိပ်စာ (https://script.google.com/macros/s/.../exec) ကို ထည့်ပါ — သို့မဟုတ် အောက်က “CSV ကူးယူရန်” ဖြင့် Sheet ထဲ ထည့်ပါ။"
-          : "Enter your Apps Script Web App URL (https://script.google.com/macros/s/.../exec), or use “Copy CSV” below."
+          ? "Apps Script Web App လိပ်စာ (https://script.google.com/macros/s/.../exec) ကို ထည့်ပါ — သို့မဟုတ် Google Sign-In ဖြင့် တိုက်ရိုက်သိမ်းပါ။"
+          : "Enter your Apps Script Web App URL (https://script.google.com/macros/s/.../exec), or switch to Google Sign-In."
       );
       return;
     }
@@ -2707,7 +2983,7 @@ export default function App() {
     // lets the route use the token it already holds, and anything else is a
     // key the user rotated by hand.
     const typed = teamSaveToken.trim();
-    const approveWithUnlock = !/^u1\./.test(typed) ? false : true;
+    const approveWithUnlock = /^u1\./.test(typed);
     if (customWebAppUrl) {
       try {
         localStorage.setItem(TEAM_WEB_APP_URL_KEY, customWebAppUrl);
@@ -2718,8 +2994,8 @@ export default function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(approveWithUnlock
-          ? { league, teams: cleanTeams, unlockToken: typed || teamUnlockToken, ...(customWebAppUrl ? { webAppUrl: customWebAppUrl } : {}) }
-          : { league, teams: cleanTeams, approvalToken: typed, unlockToken: !typed ? teamUnlockToken : "", ...(customWebAppUrl ? { webAppUrl: customWebAppUrl } : {}) }),
+          ? { league, teams: cleanTeams, saveMode: effectiveTeamSaveMode, unlockToken: typed || teamUnlockToken, ...(customWebAppUrl ? { webAppUrl: customWebAppUrl } : {}) }
+          : { league, teams: cleanTeams, saveMode: effectiveTeamSaveMode, approvalToken: typed, unlockToken: !typed ? teamUnlockToken : "", ...(customWebAppUrl ? { webAppUrl: customWebAppUrl } : {}) }),
       });
       const { data, raw } = await readJson(response);
       if (!response.ok || !data?.ok) throw new Error(data?.error || describeBadResponse(response, raw));
@@ -2730,6 +3006,7 @@ export default function App() {
           localStorage.setItem(TEAM_UNLOCK_KEY, data.unlockToken);
         } catch {}
       }
+      setLastSavedSheetUrl(null);
       setTeamSaveMessage(language === "mm"
         ? `Sheet ထဲသိမ်းပြီးပါပြီ — အသင်း ${Number(data.addedTeams) || 0} သင်း၊ အခြားအမည် ${Number(data.addedAliases) || 0} ခု အသစ်ထည့်ခဲ့သည်။${data.mode === "open" ? " (သော့မပါဘဲ သိမ်းထားသည် — ဒီစက်တွင် အလုပ်ဖြစ်နေသည်။)" : ""}`
         : `Saved to the sheet — added ${Number(data.addedTeams) || 0} teams and ${Number(data.addedAliases) || 0} other names.${data.mode === "open" ? " (Saved without a key — this browser now remembers the unlock.)" : ""}`);
@@ -3295,6 +3572,214 @@ export default function App() {
       : "border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800"
   }`;
 
+  if (isCheckingAuth) {
+    return (
+      <div
+        className={`min-h-screen flex items-center justify-center p-6 ${
+          isLight ? "bg-slate-50 text-slate-900" : "bg-slate-950 text-slate-100"
+        }`}
+      >
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="h-12 w-12 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center shadow-lg shadow-emerald-500/20">
+            <RefreshCw className="w-6 h-6 text-slate-950 animate-spin" />
+          </div>
+          <p className={`text-sm font-medium ${isLight ? "text-slate-600" : "text-slate-300"}`}>
+            {language === "mm" ? "Google အကောင့် အခြေအနေ စစ်ဆေးနေသည်…" : "Checking Google account session…"}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (needsAuth) {
+    const authUserName =
+      googleAuthUser?.displayName?.trim() ||
+      googleAuthUser?.email?.split("@")[0] ||
+      "";
+    const authUserInitial = (
+      authUserName[0] ||
+      googleAuthUser?.email?.[0] ||
+      "G"
+    ).toUpperCase();
+
+    return (
+      <div
+        className={`relative min-h-screen overflow-hidden flex flex-col transition-colors duration-200 ${
+          isLight ? "bg-slate-50 text-slate-900" : "bg-slate-950 text-slate-100"
+        }`}
+      >
+        {/* Subtle atmospheric emerald field + architectural pitch lines */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 ${
+            isLight
+              ? "bg-[radial-gradient(ellipse_at_top_left,_rgba(16,185,129,0.10),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(20,184,166,0.08),_transparent_50%)]"
+              : "bg-[radial-gradient(ellipse_at_top_left,_rgba(16,185,129,0.14),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(20,184,166,0.10),_transparent_50%)]"
+          }`}
+        />
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 1440 900"
+          fill="none"
+          className={`pointer-events-none absolute inset-0 h-full w-full object-cover ${
+            isLight ? "text-slate-900/[0.04]" : "text-emerald-400/[0.06]"
+          }`}
+        >
+          <circle cx="320" cy="450" r="240" stroke="currentColor" strokeWidth="1.2" />
+          <circle cx="320" cy="450" r="6" fill="currentColor" />
+          <line x1="320" y1="60" x2="320" y2="840" stroke="currentColor" strokeWidth="1.2" />
+          <rect x="60" y="180" width="520" height="540" rx="28" stroke="currentColor" strokeWidth="1.2" />
+        </svg>
+
+        {/* Minimal single-row utility bar */}
+        <header className="relative z-10 w-full max-w-6xl mx-auto px-6 sm:px-10 pt-6 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <div className="h-9 w-9 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center shadow-md shadow-emerald-500/20 shrink-0">
+              <ArrowRightLeft className="w-4 h-4 text-slate-950" strokeWidth={2.6} />
+            </div>
+            <span className={`text-sm font-bold tracking-tight whitespace-nowrap ${isLight ? "text-slate-900" : "text-white"}`}>
+              {t("appName")}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => saveSettings({ theme: isLight ? "dark" : "light" })}
+              aria-label={isLight ? "Switch to dark mode" : "Switch to light mode"}
+              className={`inline-flex h-10 w-10 items-center justify-center rounded-xl border transition ${
+                isLight
+                  ? "border-slate-200 bg-white/80 text-slate-600 hover:bg-white"
+                  : "border-slate-800 bg-slate-900/80 text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              {isLight ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => saveSettings({ language: language === "mm" ? "en" : "mm" })}
+              className={`inline-flex h-10 items-center justify-center rounded-xl border px-3 text-xs font-bold transition ${
+                isLight
+                  ? "border-slate-200 bg-white/80 text-slate-700 hover:bg-white"
+                  : "border-slate-800 bg-slate-900/80 text-slate-200 hover:bg-slate-800"
+              }`}
+            >
+              {language === "mm" ? "EN" : "MM"}
+            </button>
+          </div>
+        </header>
+
+        {/* Centered editorial stage */}
+        <main className="relative z-10 flex-1 flex items-center justify-center px-6 sm:px-10 py-10">
+          <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 items-center gap-10 lg:gap-16">
+            <div className="lg:col-span-7 space-y-5 text-center lg:text-left">
+              <div className="space-y-3">
+                <h1
+                  className={`text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight leading-[1.18] [text-wrap:balance] ${
+                    isLight ? "text-slate-900" : "text-white"
+                  }`}
+                >
+                  {t("appName")}
+                </h1>
+                <p
+                  className={`text-base sm:text-lg leading-relaxed max-w-xl mx-auto lg:mx-0 ${
+                    isLight ? "text-slate-600" : "text-slate-400"
+                  }`}
+                >
+                  {t("appSub")}
+                </p>
+              </div>
+
+              <div
+                className={`flex flex-wrap items-center justify-center lg:justify-start gap-2.5 text-xs font-medium ${
+                  isLight ? "text-slate-500" : "text-slate-400"
+                }`}
+              >
+                <span>{language === "mm" ? "ကြေးစာရွက် Scan" : "Odds Sheet Scan"}</span>
+                <span aria-hidden="true">·</span>
+                <span>{language === "mm" ? "ပွဲစဉ် နှိုင်းယှဉ်ချက်" : "Match Comparison"}</span>
+                <span aria-hidden="true">·</span>
+                <span>Google Sheets</span>
+              </div>
+            </div>
+
+            <div className="lg:col-span-5">
+              <div
+                className={`w-full max-w-md mx-auto rounded-3xl border p-7 sm:p-9 shadow-2xl space-y-6 backdrop-blur-sm ${
+                  isLight
+                    ? "bg-white/95 border-slate-200 shadow-slate-200/70"
+                    : "bg-slate-900/90 border-slate-800 shadow-black/50"
+                }`}
+              >
+                {googleAuthUser && (
+                  <div
+                    className={`flex items-center gap-3 pb-5 border-b ${
+                      isLight ? "border-slate-200/80" : "border-slate-800"
+                    }`}
+                  >
+                    <LoginUserAvatar
+                      photoURL={googleAuthUser.photoURL}
+                      name={authUserName}
+                      initial={authUserInitial}
+                    />
+                    <div className="min-w-0">
+                      <p className={`text-sm font-bold truncate ${isLight ? "text-slate-900" : "text-white"}`}>
+                        {authUserName}
+                      </p>
+                      {googleAuthUser.email && (
+                        <p className={`text-xs truncate ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                          {googleAuthUser.email}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <h2 className={`text-2xl font-bold tracking-tight ${isLight ? "text-slate-900" : "text-white"}`}>
+                    {language === "mm" ? "အကောင့်ဝင်ရောက်ရန်" : "Sign in"}
+                  </h2>
+                  <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                    {language === "mm"
+                      ? "Google Account ဖြင့် ဆက်လုပ်ပါ"
+                      : "Continue with your Google Account"}
+                  </p>
+                </div>
+
+                {authNotice && (
+                  <p
+                    className={`rounded-xl px-3.5 py-2.5 text-xs border ${
+                      isLight
+                        ? "bg-red-50 border-red-200 text-red-700"
+                        : "bg-red-500/10 border-red-500/30 text-red-300"
+                    }`}
+                  >
+                    {authNotice}
+                  </p>
+                )}
+
+                <GoogleSignInButton
+                  onClick={() => void handleGoogleSheetsSignIn()}
+                  disabled={googleAuthLoading}
+                  label={
+                    googleAuthLoading
+                      ? language === "mm"
+                        ? "ဝင်ရောက်နေသည်…"
+                        : "Signing in…"
+                      : language === "mm"
+                      ? "Google ဖြင့် ဝင်ရောက်ရန်"
+                      : "Sign in with Google"
+                  }
+                  className="w-full h-12 text-sm font-semibold shadow-sm hover:shadow-md"
+                />
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div
       className={`h-screen overflow-hidden flex flex-col md:flex-row font-sans text-base transition-colors duration-200 ${
@@ -3324,13 +3809,14 @@ export default function App() {
         apiProvider={apiProvider}
         keyActive={keyActive}
         maskedKey={maskedKey}
+        googleUser={googleAuthUser}
+        onGoogleSignOut={() => void handleGoogleSheetsSignOut()}
       />
 
       {/* Main Content Area — the only column that scrolls. */}
       <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
         {/* Top bar — same h-header height and same px-shell gutter as the
-            page below it. Left: page title. Right: site-wide search. The
-            drawer toggle lives in the sidebar itself, beside the brand. */}
+            page below it. Left: page title. Right: site-wide search + Google account. */}
         <header
           className={`h-header px-shell md:px-shell-lg flex items-center justify-between gap-3 sticky top-0 z-20 shrink-0 backdrop-blur border-b ${
             isLight ? "bg-white/90 border-slate-200" : "bg-slate-900/90 border-slate-800"
@@ -3354,6 +3840,28 @@ export default function App() {
               onSelect={handleSearchSelect}
               className="hidden w-64 md:block xl:w-80"
             />
+            {googleAuthUser && (
+              <div
+                className={`inline-flex md:hidden items-center gap-2 rounded-btn border px-2.5 h-btn text-xs shrink-0 ${
+                  isLight
+                    ? "border-slate-200 bg-white text-slate-700"
+                    : "border-slate-800 bg-slate-900 text-slate-200"
+                }`}
+              >
+                <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+                <span className="max-w-[110px] sm:max-w-[160px] truncate font-medium">
+                  {googleAuthUser.email || googleAuthUser.displayName || "Google"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleSheetsSignOut()}
+                  title={language === "mm" ? "Google Sign Out လုပ်ရန်" : "Sign out of Google"}
+                  className="opacity-70 hover:opacity-100 transition"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
@@ -5486,6 +5994,27 @@ export default function App() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {googleAccessToken && googleAuthUser && (
+                    <div
+                      className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
+                        isLight
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                          : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                      }`}
+                    >
+                      <span className="max-w-[160px] truncate font-medium">
+                        {googleAuthUser.email || googleAuthUser.displayName || "Google"}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleGoogleSheetsSignOut()}
+                        title={language === "mm" ? "Google Sign Out လုပ်ရန်" : "Sign out of Google"}
+                        className="opacity-70 hover:opacity-100 transition"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                   <button
                     type="button"
                     onClick={() => void syncTeamNames(true)}
@@ -5641,9 +6170,26 @@ export default function App() {
                   </p>
                 )}
                 {teamSaveMessage && (
-                  <p className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "bg-emerald-50 border-emerald-200 text-emerald-800" : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"}`}>
-                    {teamSaveMessage}
-                  </p>
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs border ${
+                      isLight
+                        ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                        : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                    }`}
+                  >
+                    <span>{teamSaveMessage}</span>
+                    {lastSavedSheetUrl && (
+                      <a
+                        href={lastSavedSheetUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-bold underline underline-offset-2 hover:opacity-80"
+                      >
+                        {language === "mm" ? "Google Sheet ဖွင့်ကြည့်ရန်" : "Open Google Sheet"}
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    )}
+                  </div>
                 )}
 
                 {teamSuggestions.length > 0 && (
@@ -5785,7 +6331,7 @@ export default function App() {
                     role="dialog"
                     aria-modal="true"
                     aria-labelledby="team-save-title"
-                    className={`w-full max-w-md rounded-2xl border p-4 sm:p-5 shadow-2xl space-y-4 ${isLight ? "bg-white border-slate-200" : "bg-slate-900 border-slate-700"}`}
+                    className={`w-full max-w-lg rounded-2xl border p-4 sm:p-5 shadow-2xl space-y-4 ${isLight ? "bg-white border-slate-200" : "bg-slate-900 border-slate-700"}`}
                   >
                     <div>
                       <h3 id="team-save-title" className={`text-lg md:text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>
@@ -5793,106 +6339,246 @@ export default function App() {
                       </h3>
                       <p className={`mt-1 text-sm ${isLight ? "text-slate-600" : "text-slate-300"}`}>
                         {language === "mm"
-                          ? `${teamSuggestionsLeague} အတွက် အသင်း ${teamSuggestions.length} သင်းကို အင်္ဂလိပ်အမည်များနှင့် မြန်မာအမည်များအဖြစ် သိမ်းပါမည်။${
-                              effectiveTeamSaveMode === "auto" ? " ဆက်လုပ်ရန် အတည်ပြုချက်ကို နှိပ်ပါ။" : " ဆက်လုပ်ရန် သင့်အတည်ပြုသော့ကို ထည့်ပါ။"
-                            }`
-                          : `Save ${teamSuggestions.length} teams for ${teamSuggestionsLeague}, including English and Burmese names.${
-                              effectiveTeamSaveMode === "auto" ? " Press confirm to continue." : " Enter your approval key to continue."
-                            }`}
+                          ? `${teamSuggestionsLeague} အတွက် အသင်း ${teamSuggestions.length} သင်းကို Leagues, Teams, Aliases tab များထဲသို့ သိမ်းပါမည်။`
+                          : `Save ${teamSuggestions.length} teams for ${teamSuggestionsLeague} into your Google Sheet's Leagues, Teams, and Aliases tabs.`}
                       </p>
-                      {effectiveTeamSaveMode === "auto" ? (
-                        <p className={`mt-1.5 text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-                          {language === "mm"
-                            ? "သင့်ဆာဗာက သိမ်းပေးပါမည် — သော့ ရိုက်ထည့်ရန် မလိုပါ။"
-                            : "Your server writes it for you — no key to type."}
-                        </p>
-                      ) : (
-                        <p className={`mt-1.5 text-xs ${isLight ? "text-amber-700" : "text-amber-400"}`}>
-                          {language === "mm"
-                            ? "ဒီသော့က AI key မဟုတ်ပါ။ ဆာဗာ၏ TEAM_SHEETS_WRITE_TOKEN နှင့် Apps Script Script Properties ထဲက တူညီသောတန်ဖိုးကို ရိုက်ထည့်ပါ။ သော့မထည့်ဘဲ သိမ်းချင်ရင် အောက်က “သော့မပါဘဲ သိမ်းမည်” ကို ရွေးပါ။"
-                            : "This is not your AI key. Type the same value as the server's TEAM_SHEETS_WRITE_TOKEN and the Apps Script Script Property. To save without a key, choose “Save without a key” below."}
-                        </p>
-                      )}
                     </div>
-                    {!sheetWebAppConfigured && (
-                      <label className="block space-y-1.5">
-                        <span className={`text-xs font-semibold ${isLight ? "text-slate-700" : "text-slate-300"}`}>
-                          {language === "mm" ? "Apps Script Web App လိပ်စာ (TEAM_SHEETS_WEB_APP_URL)" : "Apps Script Web App URL"}
-                        </span>
-                        <input
-                          type="url"
-                          value={teamWebAppUrl}
-                          onChange={(event) => {
-                            const val = event.target.value;
-                            setTeamWebAppUrl(val);
-                            try {
-                              localStorage.setItem(TEAM_WEB_APP_URL_KEY, val);
-                            } catch {}
-                          }}
-                          placeholder="https://script.google.com/macros/s/.../exec"
-                          className={`w-full rounded-xl px-3 py-2 text-xs border focus:outline-none focus:ring-1 focus:ring-blue-400 ${isLight ? "bg-white border-slate-300 text-slate-900" : "bg-slate-950 border-slate-700 text-slate-100"}`}
-                        />
-                        <span className={`block text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-                          {language === "mm"
-                            ? "Google Sheet လိပ်စာ (docs.google.com) သက်သက်ဖြင့် ရေးမရပါ — Sheet ထဲက Extensions → Apps Script မှ Deploy လုပ်ထားသော /exec လိပ်စာကို ထည့်ပါ (သို့) CSV ကူးယူပါ။"
-                            : "A plain docs.google.com sheet link is read-only — paste the deployed Apps Script /exec URL, or copy CSV below."}
-                        </span>
-                      </label>
-                    )}
-                    {/* The key prompt is a fallback, not the norm: a sheet the
-                        server owns needs no input, and a saved unlock needs no
-                        input either. Only show the chooser when there is a key
-                        to type. */}
-                    {effectiveTeamSaveMode !== "auto" && (
-                      <>
-                        <div className="flex flex-wrap items-center gap-1.5 -mt-1">
-                          <span className={`text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-                            {language === "mm" ? "အတည်ပြုနည်း" : "Approval mode"}
-                          </span>
-                          {(["key", "open"] as const).map((mode) => (
-                            <button
-                              key={mode}
-                              type="button"
-                              onClick={() => changeTeamSaveMode(mode)}
-                              className={`inline-flex min-h-11 md:min-h-0 items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
-                                effectiveTeamSaveMode === mode
-                                  ? isLight
-                                    ? "border-blue-500 bg-blue-50 text-blue-700"
-                                    : "border-blue-400/60 bg-blue-500/15 text-blue-300"
-                                  : isLight
-                                  ? "border-slate-300 text-slate-600 hover:bg-slate-100"
-                                  : "border-slate-700 text-slate-300 hover:bg-slate-800"
+
+                    <div className="grid grid-cols-2 gap-1.5 rounded-xl p-1 border border-slate-500/20 bg-slate-500/5">
+                      <button
+                        type="button"
+                        onClick={() => { setTeamSheetSaveChannel("google"); setTeamSaveError(null); }}
+                        className={`rounded-lg px-3 py-2 text-xs font-bold transition ${
+                          teamSheetSaveChannel === "google"
+                            ? "bg-blue-600 text-white shadow-sm"
+                            : isLight ? "text-slate-600 hover:bg-slate-100" : "text-slate-300 hover:bg-slate-800"
+                        }`}
+                      >
+                        {language === "mm" ? "Google Sign-In (တိုက်ရိုက်သိမ်းမည်)" : "Google Sign-In (Direct)"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setTeamSheetSaveChannel("apps_script"); setTeamSaveError(null); }}
+                        className={`rounded-lg px-3 py-2 text-xs font-bold transition ${
+                          teamSheetSaveChannel === "apps_script"
+                            ? "bg-blue-600 text-white shadow-sm"
+                            : isLight ? "text-slate-600 hover:bg-slate-100" : "text-slate-300 hover:bg-slate-800"
+                        }`}
+                      >
+                        {language === "mm" ? "Apps Script (/exec)" : "Apps Script (/exec)"}
+                      </button>
+                    </div>
+
+                    {teamSheetSaveChannel === "google" ? (
+                      <div className="space-y-3">
+                        {!googleAccessToken ? (
+                          <div
+                            className={`rounded-xl border p-3.5 space-y-3 ${
+                              isLight ? "border-slate-200 bg-slate-50" : "border-slate-700/80 bg-slate-950/60"
+                            }`}
+                          >
+                            <p className={`text-xs leading-relaxed ${isLight ? "text-slate-600" : "text-slate-300"}`}>
+                              {googleAuthUser
+                                ? language === "mm"
+                                  ? `${googleAuthUser.email || "Google Account"} အတွက် Google Sheets ခွင့်ပြုချက် ပြန်လည်အတည်ပြုရန် “Sign in with Google” ကို နှိပ်ပါ။`
+                                  : `Re-authorize Google Sheets access for ${googleAuthUser.email || "your account"} by clicking Sign in with Google.`
+                                : language === "mm"
+                                ? "Apps Script / သော့များ ထည့်စရာမလိုဘဲ သင့် Google Account ဖြင့် ဝင်ရောက်ပြီး Google Sheet ထဲ တိုက်ရိုက်သိမ်းနိုင်ပါသည်။"
+                                : "Sign in with your Google account to save directly to Google Sheets without Apps Script URLs or approval keys."}
+                            </p>
+                            <GoogleSignInButton
+                              onClick={() => void handleGoogleSheetsSignIn()}
+                              disabled={googleAuthLoading}
+                              label={
+                                googleAuthLoading
+                                  ? language === "mm" ? "Google ချိတ်ဆက်နေသည်…" : "Signing in…"
+                                  : language === "mm" ? "Google ဖြင့် Sign in ဝင်ရန်" : "Sign in with Google"
+                              }
+                              className="w-full"
+                            />
+                          </div>
+                        ) : (
+                          <>
+                            <div
+                              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                                isLight
+                                  ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
+                                  : "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
                               }`}
                             >
-                              {mode === "key"
-                                ? language === "mm" ? "သော့နှင့်" : "With key"
-                                : language === "mm" ? "သော့မပါဘဲ သိမ်းမည်" : "Save without a key"}
-                            </button>
-                          ))}
-                        </div>
-                        {effectiveTeamSaveMode === "open" ? (
-                          <p className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "border-amber-300 bg-amber-50 text-amber-800" : "border-amber-500/30 bg-amber-500/10 text-amber-300"}`}>
+                              <div className="min-w-0">
+                                <span className="block text-[10px] uppercase tracking-wide opacity-75">
+                                  {language === "mm" ? "ချိတ်ဆက်ထားသော Google Account" : "Signed in as"}
+                                </span>
+                                <span className="block truncate font-semibold">
+                                  {googleAuthUser?.email || googleAuthUser?.displayName || "Google Account"}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleGoogleSheetsSignOut()}
+                                className="inline-flex items-center gap-1 rounded-lg border border-current/20 px-2.5 py-1 text-[11px] font-semibold hover:bg-black/5 transition"
+                              >
+                                <LogOut className="w-3 h-3" />
+                                {language === "mm" ? "ပြောင်းမည် / ထွက်မည်" : "Sign out"}
+                              </button>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <label
+                                  htmlFor="google-sheet-ref-input"
+                                  className={`text-xs font-semibold ${isLight ? "text-slate-700" : "text-slate-300"}`}
+                                >
+                                  {language === "mm" ? "Google Sheet လိပ်စာ (သို့) ID" : "Google Sheet URL or ID"}
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCreateGoogleSheet()}
+                                  disabled={creatingGoogleSheet || teamSaveLoading}
+                                  className={`inline-flex items-center gap-1 text-[11px] font-bold underline underline-offset-2 disabled:opacity-50 ${
+                                    isLight ? "text-blue-600 hover:text-blue-700" : "text-blue-400 hover:text-blue-300"
+                                  }`}
+                                >
+                                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                                  {creatingGoogleSheet
+                                    ? language === "mm" ? "Sheet ဖန်တီးနေသည်…" : "Creating Sheet…"
+                                    : language === "mm" ? "Sheet အသစ် ဖန်တီးမည်" : "Create new Sheet"}
+                                </button>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  id="google-sheet-ref-input"
+                                  type="text"
+                                  value={googleSpreadsheetRef}
+                                  onChange={(event) => {
+                                    const val = event.target.value;
+                                    setGoogleSpreadsheetRef(val);
+                                    try {
+                                      localStorage.setItem(GOOGLE_SPREADSHEET_REF_KEY, val);
+                                    } catch {}
+                                  }}
+                                  placeholder="https://docs.google.com/spreadsheets/d/.../edit"
+                                  className={`w-full rounded-xl px-3 py-2 text-xs border focus:outline-none focus:ring-1 focus:ring-blue-400 ${
+                                    isLight ? "bg-white border-slate-300 text-slate-900" : "bg-slate-950 border-slate-700 text-slate-100"
+                                  }`}
+                                />
+                                {extractSpreadsheetId(googleSpreadsheetRef) && (
+                                  <a
+                                    href={`https://docs.google.com/spreadsheets/d/${extractSpreadsheetId(googleSpreadsheetRef)}/edit`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title={language === "mm" ? "Google Sheet ဖွင့်ရန်" : "Open Google Sheet"}
+                                    className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
+                                      isLight ? "border-slate-300 text-slate-600 hover:bg-slate-100" : "border-slate-700 text-slate-300 hover:bg-slate-800"
+                                    }`}
+                                  >
+                                    <ExternalLink className="w-4 h-4" />
+                                  </a>
+                                )}
+                              </div>
+                              <p className={`text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                {language === "mm"
+                                  ? "သင့် Google Sheet လိပ်စာကို ကူးထည့်ပါ — သို့မဟုတ် “Sheet အသစ် ဖန်တီးမည်” ကိုနှိပ်ပြီး ဇယားအသစ်တစ်ခု တန်းဖန်တီးနိုင်ပါသည်။"
+                                  : "Paste your existing Google Sheet link, or click “Create new Sheet” to create one automatically."}
+                              </p>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        {effectiveTeamSaveMode === "auto" ? (
+                          <p className={`text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                             {language === "mm"
-                              ? "သော့မပါဘဲ သိမ်းလျှင် သင့် Web App လိပ်စာကို သိသူတိုင်း ဒီ Sheet ထဲ အသင်းစာရင်း ရေးနိုင်ပါမည်။ ကိုယ်ပိုင်စက်/ကိုယ်ပိုင် Sheet အတွက်သာ သုံးပါ။"
-                              : "Without a key, anyone who knows your Web App URL can write team names into this sheet. Use this only on your own machine and your own sheet."}
+                              ? "သင့်ဆာဗာက သိမ်းပေးပါမည် — သော့ ရိုက်ထည့်ရန် မလိုပါ။"
+                              : "Your server writes it for you — no key to type."}
                           </p>
                         ) : (
+                          <p className={`text-xs ${isLight ? "text-amber-700" : "text-amber-400"}`}>
+                            {language === "mm"
+                              ? "ဒီသော့က AI key မဟုတ်ပါ။ ဆာဗာ၏ TEAM_SHEETS_WRITE_TOKEN နှင့် Apps Script Script Properties ထဲက တူညီသောတန်ဖိုးကို ရိုက်ထည့်ပါ။ သော့မထည့်ဘဲ သိမ်းချင်ရင် အောက်က “သော့မပါဘဲ သိမ်းမည်” ကို ရွေးပါ။"
+                              : "This is not your AI key. Type the same value as the server's TEAM_SHEETS_WRITE_TOKEN and the Apps Script Script Property. To save without a key, choose “Save without a key” below."}
+                          </p>
+                        )}
+                        {!sheetWebAppConfigured && (
                           <label className="block space-y-1.5">
                             <span className={`text-xs font-semibold ${isLight ? "text-slate-700" : "text-slate-300"}`}>
-                              {language === "mm" ? "လျှို့ဝှက်အတည်ပြုသော့" : "Private approval key"}
+                              {language === "mm" ? "Apps Script Web App လိပ်စာ (TEAM_SHEETS_WEB_APP_URL)" : "Apps Script Web App URL"}
                             </span>
                             <input
-                              type="password"
-                              autoComplete="off"
-                              value={teamSaveToken}
-                              onChange={(event) => setTeamSaveToken(event.target.value)}
-                              onKeyDown={(event) => { if (event.key === "Enter" && !teamSaveLoading) void saveApprovedTeamSuggestions(); }}
-                              className={`w-full rounded-xl px-3 py-2.5 text-sm border focus:outline-none focus:ring-1 focus:ring-blue-400 ${isLight ? "bg-white border-slate-300 text-slate-900" : "bg-slate-950 border-slate-700 text-slate-100"}`}
+                              type="url"
+                              value={teamWebAppUrl}
+                              onChange={(event) => {
+                                const val = event.target.value;
+                                setTeamWebAppUrl(val);
+                                try {
+                                  localStorage.setItem(TEAM_WEB_APP_URL_KEY, val);
+                                } catch {}
+                              }}
+                              placeholder="https://script.google.com/macros/s/.../exec"
+                              className={`w-full rounded-xl px-3 py-2 text-xs border focus:outline-none focus:ring-1 focus:ring-blue-400 ${isLight ? "bg-white border-slate-300 text-slate-900" : "bg-slate-950 border-slate-700 text-slate-100"}`}
                             />
+                            <span className={`block text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                              {language === "mm"
+                                ? "Apps Script မှ Deploy လုပ်ထားသော /exec လိပ်စာကို ထည့်ပါ (သို့) အပေါ်က Google Sign-In ကို ပြောင်းသုံးပါ။"
+                                : "Paste the deployed Apps Script /exec URL, or switch to Google Sign-In above."}
+                            </span>
                           </label>
+                        )}
+                        {effectiveTeamSaveMode !== "auto" && (
+                          <>
+                            <div className="flex flex-wrap items-center gap-1.5 -mt-1">
+                              <span className={`text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                {language === "mm" ? "အတည်ပြုနည်း" : "Approval mode"}
+                              </span>
+                              {(["key", "open"] as const).map((mode) => (
+                                <button
+                                  key={mode}
+                                  type="button"
+                                  onClick={() => changeTeamSaveMode(mode)}
+                                  className={`inline-flex min-h-11 md:min-h-0 items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                                    effectiveTeamSaveMode === mode
+                                      ? isLight
+                                        ? "border-blue-500 bg-blue-50 text-blue-700"
+                                        : "border-blue-400/60 bg-blue-500/15 text-blue-300"
+                                      : isLight
+                                      ? "border-slate-300 text-slate-600 hover:bg-slate-100"
+                                      : "border-slate-700 text-slate-300 hover:bg-slate-800"
+                                  }`}
+                                >
+                                  {mode === "key"
+                                    ? language === "mm" ? "သော့နှင့်" : "With key"
+                                    : language === "mm" ? "သော့မပါဘဲ သိမ်းမည်" : "Save without a key"}
+                                </button>
+                              ))}
+                            </div>
+                            {effectiveTeamSaveMode === "open" ? (
+                              <p className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "border-amber-300 bg-amber-50 text-amber-800" : "border-amber-500/30 bg-amber-500/10 text-amber-300"}`}>
+                                {language === "mm"
+                                  ? "သော့မပါဘဲ သိမ်းလျှင် သင့် Web App လိပ်စာကို သိသူတိုင်း ဒီ Sheet ထဲ အသင်းစာရင်း ရေးနိုင်ပါမည်။ ကိုယ်ပိုင်စက်/ကိုယ်ပိုင် Sheet အတွက်သာ သုံးပါ။"
+                                  : "Without a key, anyone who knows your Web App URL can write team names into this sheet. Use this only on your own machine and your own sheet."}
+                              </p>
+                            ) : (
+                              <label className="block space-y-1.5">
+                                <span className={`text-xs font-semibold ${isLight ? "text-slate-700" : "text-slate-300"}`}>
+                                  {language === "mm" ? "လျှို့ဝှက်အတည်ပြုသော့" : "Private approval key"}
+                                </span>
+                                <input
+                                  type="password"
+                                  autoComplete="off"
+                                  value={teamSaveToken}
+                                  onChange={(event) => setTeamSaveToken(event.target.value)}
+                                  onKeyDown={(event) => { if (event.key === "Enter" && !teamSaveLoading) void saveApprovedTeamSuggestions(); }}
+                                  className={`w-full rounded-xl px-3 py-2.5 text-sm border focus:outline-none focus:ring-1 focus:ring-blue-400 ${isLight ? "bg-white border-slate-300 text-slate-900" : "bg-slate-950 border-slate-700 text-slate-100"}`}
+                                />
+                              </label>
+                            )}
+                          </>
                         )}
                       </>
                     )}
+
                     {teamSaveError && <p className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "bg-red-50 border-red-200 text-red-700" : "bg-red-500/10 border-red-500/30 text-red-300"}`}>{teamSaveError}</p>}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <button
@@ -5917,7 +6603,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => void saveApprovedTeamSuggestions()}
-                          disabled={teamSaveLoading || teamSaveFocused}
+                          disabled={teamSaveLoading || teamSaveFocused || (teamSheetSaveChannel === "google" && !googleAccessToken)}
                           className="inline-flex min-h-11 md:min-h-0 items-center justify-center rounded-xl px-3.5 py-2 text-sm font-bold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
                         >
                           {teamSaveLoading

@@ -4,7 +4,9 @@ import {
   cleanClockOnly,
   normalizeOddsToken,
   normalizeScannedMatches,
+  parseApiKeys,
   parseJsonStrict,
+  parseModelList,
   stripStrayWeekday,
   teamNameKey,
 } from "../lib/scan-utils.ts";
@@ -60,8 +62,43 @@ describe("parseJsonStrict", () => {
     assert.deepEqual(parsed, { scannedMatches: [] });
   });
 
+  it("extracts JSON wrapped in conversational prose", () => {
+    const parsed = parseJsonStrict(
+      'Here is the extracted odds list:\n```json\n{"teams": [{"name": "Arsenal", "burmese": "အာဆင်နယ်", "aliases": []}]}\n```\nHope this helps!',
+      "team list"
+    );
+    assert.deepEqual(parsed, {
+      teams: [{ name: "Arsenal", burmese: "အာဆင်နယ်", aliases: [] }],
+    });
+  });
+
+  it("recovers completed objects when a long scan array is truncated at the tail", () => {
+    const truncated =
+      '{"scannedMatches":[{"homeTeam":"အာဆင်နယ်","awayTeam":"ချဲလ်ဆီး"},{"homeTeam":"လီဗာပူး","awayTeam":"မန်စီးတီး"},{"homeTeam":"နယူးကာဆယ်';
+    const parsed = parseJsonStrict(truncated, "local scan");
+    assert.equal(parsed.scannedMatches.length, 2);
+    assert.equal(parsed.scannedMatches[1].homeTeam, "လီဗာပူး");
+  });
+
   it("throws a descriptive error on invalid JSON", () => {
     assert.throws(() => parseJsonStrict("{broken", "local scan"), /AI response format invalid during local scan/);
+  });
+});
+
+describe("parseApiKeys & parseModelList", () => {
+  it("splits multi-line, comma, and semicolon key lists without duplicates", () => {
+    assert.deepEqual(
+      parseApiKeys("sk-or-1, sk-or-2\nsk-or-1; MY_GEMINI_API_KEY\n sk-or-3 "),
+      ["sk-or-1", "sk-or-2", "sk-or-3"]
+    );
+  });
+
+  it("parses comma-separated OpenRouter model backups with fallback", () => {
+    assert.deepEqual(
+      parseModelList("google/gemini-2.5-flash, openai/gpt-4o-mini, google/gemini-2.5-flash"),
+      ["google/gemini-2.5-flash", "openai/gpt-4o-mini"]
+    );
+    assert.deepEqual(parseModelList("", "google/gemini-2.5-flash"), ["google/gemini-2.5-flash"]);
   });
 });
 

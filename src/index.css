@@ -67,7 +67,7 @@
    * rounded-btn.
    * ------------------------------------------------------------------ */
   --spacing-sidebar: 18rem; /* 288px — matches the reference admin drawer */
-  --spacing-sidebar-collapsed: 5rem; /* 80px — inside the 64–80 icon rail */
+  --spacing-sidebar-collapsed: 4.5rem; /* 72px — balanced icon rail for 44px targets */
   --spacing-header: 4rem; /* 64px top bar */
   --spacing-shell: 1.5rem; /* 24px page gutter (mobile) */
   --spacing-shell-lg: 2.5rem; /* 40px page gutter (desktop) */

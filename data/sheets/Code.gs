@@ -651,13 +651,21 @@ function doPost(e) {
     var issued = '';
 
     if (payload.mode === 'open' && open) {
-      // Key-less mode: the sheet owner enters the key once ("Unlock once"), and
-      // this browser redeems a signed unlock instead of the key on later saves.
-      var verified = verifyUnlock_(String(payload.unlock || ''), expected);
-      if (!verified) return jsonOutput_({ ok: false, needsKey: true, error: 'Unlock expired or not yet issued — enter the approval key once.' });
-      issued = verified === 'expiring' ? issueUnlock_(expected) : '';
+      // Key-less mode enabled (TEAM_SHEETS_ALLOW_OPEN = true): allow direct
+      // key-less saves or verify an existing signed unlock if sent, and issue a
+      // fresh unlock token when a secret is configured.
+      var suppliedUnlock = String(payload.unlock || '');
+      if (suppliedUnlock) {
+        var verified = verifyUnlock_(suppliedUnlock, expected);
+        if (!verified) return jsonOutput_({ ok: false, needsKey: true, error: 'Unlock expired or not yet issued — enter the approval key once.' });
+        issued = verified === 'expiring' ? issueUnlock_(expected) : '';
+      } else if (expected) {
+        issued = issueUnlock_(expected);
+      }
     } else if (!constantTimeEqual_(payload.token, expected)) {
       return jsonOutput_({ ok: false, error: 'Unauthorized.' });
+    } else if (open && expected) {
+      issued = issueUnlock_(expected);
     }
 
     if (payload.action !== 'save') return jsonOutput_({ ok: false, error: 'Unsupported action.' });

@@ -24,17 +24,134 @@ export interface ScannedMatchRow {
   prevGoalDown: string;
 }
 
-export function parseJsonStrict(rawText: string, contextLabel: string) {
-  const cleaned = String(rawText ?? "")
-    .replace(/^```json\s*/i, "")
-    .replace(/^```\s*/i, "")
-    .replace(/```\s*$/i, "")
-    .trim();
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    throw new Error(`AI response format invalid during ${contextLabel}. Please try scanning again.`);
+export function parseApiKeys(input?: string | string[]): string[] {
+  const rawList = Array.isArray(input) ? input : [String(input ?? "")];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const chunk of rawList) {
+    for (const part of String(chunk ?? "").split(/[\r\n,;]+/)) {
+      const key = part.trim();
+      if (!key || key === "MY_GEMINI_API_KEY" || seen.has(key)) continue;
+      seen.add(key);
+      out.push(key);
+    }
   }
+  return out;
+}
+
+export function parseModelList(input?: string, fallback = ""): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of String(input ?? "").split(/[\r\n,]+/)) {
+    const model = part.trim();
+    if (!model || seen.has(model)) continue;
+    seen.add(model);
+    out.push(model);
+  }
+  if (out.length === 0 && fallback.trim()) {
+    out.push(fallback.trim());
+  }
+  return out;
+}
+
+function tryParseJson(candidate: string): { ok: true; value: any } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(candidate) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function extractOutermostJsonSlice(text: string): string | null {
+  const objStart = text.indexOf("{");
+  const arrStart = text.indexOf("[");
+  if (objStart === -1 && arrStart === -1) return null;
+  const isArrayFirst = arrStart !== -1 && (objStart === -1 || arrStart < objStart);
+  const start = isArrayFirst ? arrStart : objStart;
+  const end = isArrayFirst ? text.lastIndexOf("]") : text.lastIndexOf("}");
+  if (end <= start) return null;
+  return text.slice(start, end + 1);
+}
+
+function recoverTruncatedJson(text: string): any | null {
+  const keyMatch = text.match(/"(scannedMatches|teams|names|pairs)"\s*:\s*\[/);
+  const arrayStart = keyMatch ? (keyMatch.index ?? 0) + keyMatch[0].length - 1 : text.indexOf("[");
+  if (arrayStart === -1) return null;
+
+  const objects: any[] = [];
+  let inString = false;
+  let escaped = false;
+  let depth = 0;
+  let objStart = -1;
+
+  for (let i = arrayStart + 1; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") {
+      if (depth === 0) objStart = i;
+      depth += 1;
+    } else if (ch === "}") {
+      if (depth > 0) {
+        depth -= 1;
+        if (depth === 0 && objStart !== -1) {
+          const parsedObj = tryParseJson(text.slice(objStart, i + 1));
+          if (parsedObj.ok && parsedObj.value && typeof parsedObj.value === "object") {
+            objects.push(parsedObj.value);
+          }
+          objStart = -1;
+        }
+      }
+    } else if (ch === "]" && depth === 0) {
+      break;
+    }
+  }
+
+  if (objects.length === 0) return null;
+  if (keyMatch) {
+    return { [keyMatch[1]]: objects };
+  }
+  return objects;
+}
+
+export function parseJsonStrict(rawText: string, contextLabel: string) {
+  const raw = String(rawText ?? "").trim();
+  const cleaned = raw
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```\s*$/i, "")
+    .trim();
+
+  const direct = tryParseJson(cleaned);
+  if (direct.ok) return direct.value;
+
+  const fenceMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch?.[1]) {
+    const fenced = tryParseJson(fenceMatch[1].trim());
+    if (fenced.ok) return fenced.value;
+  }
+
+  const sliced = extractOutermostJsonSlice(fenceMatch?.[1]?.trim() || cleaned);
+  if (sliced) {
+    const slicedAttempt = tryParseJson(sliced);
+    if (slicedAttempt.ok) return slicedAttempt.value;
+  }
+
+  const recovered = recoverTruncatedJson(fenceMatch?.[1] || cleaned);
+  if (recovered !== null) return recovered;
+
+  throw new Error(`AI response format invalid during ${contextLabel}. Please try scanning again.`);
 }
 
 /**

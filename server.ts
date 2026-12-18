@@ -97,7 +97,7 @@ type ApiProvider = "gemini" | "openrouter";
 
 // Kept current so new setups never start on a retired model ID. Only sent to
 // OpenRouter (or an OpenAI-compatible endpoint), never to the Gemini API.
-const DEFAULT_OPENROUTER_MODEL = "google/gemini-3.8-flash";
+const DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash";
 
 /**
  * A deployed function is reachable by anyone who knows the URL, so falling
@@ -112,14 +112,29 @@ function serverApiKeysAllowed(): boolean {
   return !process.env.VERCEL;
 }
 
+const geminiKeyPool = new ApiKeyPool();
+
+async function createGeminiClient(apiKey: string) {
+  const { GoogleGenAI } = await import("@google/genai");
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+  });
+}
+
 /**
  * API keys may arrive as one string ("key1,key2"), a multi-line textarea value,
  * or an array. `parseApiKeyList` in lib/api-keys.ts normalizes all of them.
  */
+function resolveGeminiKeys(customApiKey?: unknown): string[] {
+  const ownKeys = parseApiKeyList(customApiKey);
+  if (ownKeys.length > 0) return ownKeys;
+  if (!serverApiKeysAllowed()) return [];
+  return parseApiKeyList([process.env.GEMINI_API_KEYS, process.env.GEMINI_API_KEY]);
+}
+
 function resolveGeminiKey(customApiKey?: unknown): string {
-  const ownKey = parseApiKeyList(customApiKey)[0] || "";
-  const serverKey = serverApiKeysAllowed() ? parseApiKeyList(process.env.GEMINI_API_KEY)[0] || "" : "";
-  return ownKey || serverKey;
+  return resolveGeminiKeys(customApiKey)[0] || "";
 }
 
 /** Every usable OpenRouter key: browser keys first, then server .env keys. */
@@ -504,14 +519,11 @@ function toApiError(err: any): { status: number; message: string } {
   return { status: 502, message: `Gemini request failed: ${message}` };
 }
 
-// Gemini retired the 2.5 series (gemini-2.5-pro now answers 404 and asks for
-// gemini-3.8-flash instead). Prefer the current models and keep the ones that
-// are still served as later fallbacks. Override with GEMINI_MODELS="a,b".
+// Valid Gemini models ordered for reliability and speed. Override with GEMINI_MODELS="a,b".
 const DEFAULT_GEMINI_MODELS = [
-  "gemini-3.8-flash",
-  "gemini-3.6-flash",
-  "gemini-3.5-flash-lite",
   "gemini-4-hydrogen",
+  "gemini-3.5-flash-lite",
+  "gemini-2.5-flash",
   "gemini-2.5-flash-lite",
 ];
 
@@ -523,23 +535,26 @@ function resolveGeminiModels(): string[] {
   return configured.length > 0 ? configured : DEFAULT_GEMINI_MODELS;
 }
 
-// Team-name generation is a small JSON lookup, so the lite model should be
-// attempted first. Building a full league roster on the heavy flash model was
-// making the Team Names route spend its whole budget on one slow request.
+// Team-name generation is a structured JSON lookup, so lead with the fast lite model.
 function getTeamNameModelChain(): string[] {
   const configured = (process.env.TEAM_NAME_MODELS || "")
     .split(",")
     .map((m) => m.trim())
     .filter(Boolean);
   if (configured.length > 0) return configured;
-  const base = [...getGeminiModelChain()];
-  base.sort((a, b) => Number(/lite/.test(b)) - Number(/lite/.test(a)));
-  return base;
+  const available = getGeminiModelChain();
+  const preferredOrder = [
+    "gemini-3.5-flash-lite",
+    "gemini-4-hydrogen",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+  ];
+  const preferred = preferredOrder.filter((m) => available.includes(m));
+  const rest = available.filter((m) => !preferred.includes(m));
+  return [...preferred, ...rest];
 }
 
-// Models retired (2.5 Flash / 2.5 Pro) or currently 404 are removed at runtime.
-// The entry expires and syncs via optional KV store so serverless instances
-// do not keep retrying retired or slow models across cold starts.
+// Models that 404 or stall are tracked at runtime and synced via optional KV store.
 const RETIRED_MODEL_TTL_MS = 30 * 60 * 1000;
 const slowModelMs = Math.max(3000, Number(process.env.SLOW_MODEL_MS || 15000));
 const modelHealth = new ModelHealthTracker(resolveGeminiModels, RETIRED_MODEL_TTL_MS, slowModelMs);
@@ -561,34 +576,29 @@ function rememberSlowModel(model: string, elapsedMs: number) {
 
 type ScanMode = "fast" | "balanced" | "accurate";
 
-// Latency presets. "fast" leads with the lite models and asks for no thinking;
-// "balanced" also leads with lite but allows light thinking for messier photos;
-// "accurate" spends thinking tokens on the full flash model for hard-to-read
-// sheets. Measured on a real sheet: 3.8-flash with low thinking answered in
-// 29–49s, which a lite model avoids entirely.
 const SCAN_MODE_PRESETS: Record<
   ScanMode,
   { models: string[]; thinkingLevel: string; fastFallback: boolean; hedgeMs: number; runNameCheck: boolean }
 > = {
   fast: {
-    models: ["gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.6-flash"],
+    models: ["gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-2.5-flash-lite", "gemini-2.5-flash"],
     thinkingLevel: "minimal",
     fastFallback: true,
-    hedgeMs: 4500,
+    hedgeMs: 3500,
     runNameCheck: false,
   },
   balanced: {
-    models: ["gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.8-flash"],
-    thinkingLevel: "minimal",
+    models: ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+    thinkingLevel: "low",
     fastFallback: true,
-    hedgeMs: 8000,
+    hedgeMs: 5500,
     runNameCheck: true,
   },
   accurate: {
-    models: ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.5-flash-lite"],
+    models: ["gemini-4-hydrogen", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"],
     thinkingLevel: "medium",
     fastFallback: true,
-    hedgeMs: 12000,
+    hedgeMs: 9000,
     runNameCheck: true,
   },
 };
@@ -605,9 +615,9 @@ function resolveScanMode(value?: string): ScanMode {
   return "balanced";
 }
 
-// Model quirks: gemini-3.8-flash has no "minimal" level, and 2.5 models take a
-// token budget instead of a level.
-const MINIMAL_CAPABLE = /gemini-3\.(5|6|7)|gemini-4|flash-lite|flash-preview/;
+// Model quirks: gemini-4-hydrogen/neon/argon/carbon reject "minimal" with HTTP 400;
+// only flash-lite supports "minimal", and 2.5 models take a token budget.
+const MINIMAL_CAPABLE = /flash-lite/i;
 
 function thinkingConfigFor(model: string, level: string) {
   if (/^gemini-2\.5/.test(model)) {
@@ -722,14 +732,17 @@ async function callGeminiWithRetry(
         const request = callGeminiModel(ai, params, model, thinkingLevel, attemptTimeout);
 
         // Hedging: if this model is still thinking after hedgeMs, fire the next
-        // model too and take whichever answers first. Both answers are valid, so
-        // this can only save time — the loser is simply ignored.
+        // model too and take whichever answers first via Promise.any.
         const nextModel = models[index + 1];
         let hedgedTimer: ReturnType<typeof setTimeout> | undefined;
+        let rejectHedgeEarly: ((err: unknown) => void) | undefined;
+        let hedgeStarted = false;
         let hedge: Promise<{ response: any; model: string }> | undefined;
         if (options.hedgeMs && nextModel) {
           hedge = new Promise((resolve, reject) => {
+            rejectHedgeEarly = reject;
             hedgedTimer = setTimeout(() => {
+              hedgeStarted = true;
               console.warn(`Model ${model} still running after ${options.hedgeMs}ms; starting ${nextModel} in parallel.`);
               const hedgeBudget = Math.max(
                 1500,
@@ -744,12 +757,22 @@ async function callGeminiWithRetry(
         }
 
         try {
+          const primary = request
+            .then((response) => ({ response, model }))
+            .catch((err) => {
+              if (!hedgeStarted) {
+                if (hedgedTimer) clearTimeout(hedgedTimer);
+                rejectHedgeEarly?.(err);
+              }
+              throw err;
+            });
+
           const winner = hedge
-            ? await Promise.race([
-                request.then((response) => ({ response, model })),
-                hedge,
-              ])
-            : { response: await request, model };
+            ? await Promise.any([primary, hedge]).catch((aggErr: any) => {
+                const errors = Array.isArray(aggErr?.errors) ? aggErr.errors : [aggErr];
+                throw errors[0] ?? aggErr;
+              })
+            : await primary;
           if (winner.model !== model) {
             console.warn(`Gemini answered with hedged model ${winner.model}.`);
           }
@@ -765,10 +788,6 @@ async function callGeminiWithRetry(
           `Model ${model} attempt ${attempt}/${maxRetries} failed (${status || "no status"}):`,
           message.slice(0, 300)
         );
-        // The network is down or blocked: another model, another retry and
-        // another attempt all hit the same wall. Stop and say why. A connect
-        // timeout is often a half-open connection (laptop just woke up), so one
-        // short pause before giving up is worth it — retrying four models is not.
         if (err?.network) {
           if (attempt < maxRetries && !wifiPauseAlready) {
             wifiPauseAlready = true;
@@ -777,8 +796,6 @@ async function callGeminiWithRetry(
           }
           throw err;
         }
-        // A rejected key is rejected by every model. Walking the rest of the
-        // chain just adds a round trip per model, so fail fast.
         const authFailure =
           status === 401 ||
           status === 403 ||
@@ -787,13 +804,9 @@ async function callGeminiWithRetry(
           throw err;
         }
         if (status === 429) {
-          // Per-model quota. Retrying the same model in 600ms almost never
-          // clears, so move to the next model right away.
           break;
         }
         if (GEMINI_FAILOVER_STATUSES.has(status) || status === 504) {
-          // Deprecated/unavailable/bad-request/timeout: retrying the same model
-          // only costs time, so move straight to the next one.
           if (status === 404) modelHealth.markRetired(model);
           break;
         }
@@ -813,6 +826,62 @@ async function callGeminiWithRetry(
     );
   }
   throw lastError || new Error("All Gemini models are currently unavailable. Please try again in a moment.");
+}
+
+async function callGeminiWithKeys(
+  keys: string[],
+  params: any,
+  options: {
+    models?: string[];
+    thinkingLevel?: string;
+    maxRetries?: number;
+    hedgeMs?: number;
+    totalBudgetMs?: number;
+    timeoutMs?: number;
+  } = {}
+) {
+  const ordered = geminiKeyPool.order(keys);
+  const startedAt = Date.now();
+  const totalBudgetMs = options.totalBudgetMs ?? Number(process.env.SCAN_TIMEOUT_MS || 50000);
+  let lastError: any = null;
+
+  for (let index = 0; index < ordered.length; index++) {
+    const apiKey = ordered[index];
+    const remaining = totalBudgetMs - (Date.now() - startedAt);
+    if (index > 0 && remaining < 3000) break;
+    try {
+      const ai = await createGeminiClient(apiKey);
+      const response = await callGeminiWithRetry(ai, params, {
+        ...options,
+        totalBudgetMs: remaining,
+      });
+      if (index > 0) {
+        console.log(`[gemini] answered via key #${index + 1}/${ordered.length} after ${Date.now() - startedAt}ms`);
+      }
+      return response;
+    } catch (err: any) {
+      lastError = err;
+      if (err?.network) throw err;
+      const status = Number(err?.status ?? err?.code);
+      const message = String(err?.message || "");
+      const isAuth =
+        status === 401 ||
+        status === 403 ||
+        /api key not valid|invalid api key|unauthenticated|permission denied|unauthorized/i.test(message);
+      const isQuota =
+        status === 429 ||
+        /resource_exhausted|quota|rate limit|too many requests/i.test(message);
+      if (isAuth || isQuota) {
+        geminiKeyPool.noteFailure(apiKey, isQuota ? 429 : status || 401);
+        if (index < ordered.length - 1) {
+          console.warn(`[gemini] key #${index + 1} rejected (${isQuota ? "quota" : "auth"}); rotating to next key`);
+          continue;
+        }
+      }
+      throw err;
+    }
+  }
+  throw lastError || new Error("All Gemini keys are currently unavailable.");
 }
 
 /**
@@ -886,7 +955,7 @@ function extractOpenRouterContent(data: any): string {
   return "";
 }
 
-const OPENROUTER_RETRYABLE_STATUS = new Set([408, 409, 425, 429, 502, 503, 504]);
+const OPENROUTER_RETRYABLE_STATUS = new Set([402, 408, 409, 425, 429, 502, 503, 504]);
 
 function describeOpenRouterTimeout(model: string, timeoutMs: number): string {
   return `OpenRouter က ${Math.round(timeoutMs / 1000)} စက္ကန့်အတွင်း အဖြေမပြန်ပါ (model: ${model})။ နောက်မှ ထပ်စမ်းပါ သို့မဟုတ် ပိုမြန်သော model ရွေးပါ။`;
@@ -904,12 +973,13 @@ async function callOpenRouterModel(opts: {
   jsonMode?: boolean;
 }): Promise<string> {
   const { apiKey, messages, model, targetUrl, maxTokens, timeoutMs, initialDisableReasoning, effectiveEffort, jsonMode = true } = opts;
+  let activeMaxTokens = maxTokens;
   const attempt = async (disableReasoning: boolean, useJsonFormat: boolean, omitReasoning = false) => {
     let resp: Response;
     const body: Record<string, any> = {
       model,
       messages,
-      max_tokens: maxTokens,
+      max_tokens: activeMaxTokens,
     };
     if (useJsonFormat) {
       body.response_format = { type: "json_object" };
@@ -932,6 +1002,7 @@ async function callOpenRouterModel(opts: {
         const timeoutErr: any = new Error(describeOpenRouterTimeout(model, timeoutMs));
         timeoutErr.provider = "openrouter";
         timeoutErr.status = 504;
+        timeoutErr.retryable = true;
         throw timeoutErr;
       }
       const netErr: any = new Error(`OpenRouter သို့ ချိတ်ဆက်၍မရပါ (${model}): ${fetchErr?.message || fetchErr}`);
@@ -960,15 +1031,37 @@ async function callOpenRouterModel(opts: {
     data = await attempt(initialDisableReasoning, usedJsonFormat, omittedReasoning);
   } catch (err: any) {
     const msg = String(err?.message || "");
-    if (err?.status === 400 && !/insufficient|credits|balance|context length|maximum context/i.test(msg)) {
-      if (/reasoning is mandatory/i.test(msg)) {
-        data = await attempt(false, usedJsonFormat, false);
-      } else {
-        // Many OpenRouter providers (Claude, Llama, Gemma, DeepSeek, custom endpoints)
-        // reject `response_format: { type: "json_object" }` or `reasoning` with HTTP 400.
-        usedJsonFormat = false;
-        omittedReasoning = true;
+    if (
+      err?.status === 400 &&
+      !/insufficient|credits|balance|context length|maximum context|not a valid model|does not support image|image input|vision/i.test(msg)
+    ) {
+      try {
+        if (/reasoning is mandatory/i.test(msg)) {
+          data = await attempt(false, usedJsonFormat, false);
+        } else {
+          if (/max_tokens|max output|token limit|too large|must be <=|exceeds/i.test(msg)) {
+            activeMaxTokens = Math.min(activeMaxTokens, 4096);
+          }
+          // Many OpenRouter providers reject `response_format` or `reasoning` with HTTP 400.
+          usedJsonFormat = false;
+          omittedReasoning = true;
+          data = await attempt(true, false, true);
+        }
+      } catch (retryErr: any) {
+        if (retryErr?.status === 400) retryErr.retryable = true;
+        throw retryErr;
+      }
+    } else if (
+      err?.status === 402 &&
+      /more credits|fewer max_tokens|can only afford/i.test(msg) &&
+      activeMaxTokens > 2500
+    ) {
+      activeMaxTokens = 2048;
+      try {
         data = await attempt(true, false, true);
+      } catch (retryErr: any) {
+        retryErr.retryable = true;
+        throw retryErr;
       }
     } else {
       throw err;
@@ -1005,21 +1098,36 @@ async function callOpenRouterModel(opts: {
   return content;
 }
 
+const OPENROUTER_VISION_PAID_FALLBACKS = ["google/gemini-2.5-flash", "openai/gpt-4o-mini"];
+const OPENROUTER_VISION_FREE_FALLBACKS = [
+  "google/gemma-3-27b-it:free",
+  "qwen/qwen2.5-vl-72b-instruct:free",
+  "meta-llama/llama-3.2-11b-vision-instruct:free",
+  "openrouter/free",
+];
+const OPENROUTER_TEXT_FREE_FALLBACKS = [
+  "google/gemma-3-27b-it:free",
+  "meta-llama/llama-3.3-70b-instruct:free",
+  "qwen/qwen-2.5-72b-instruct:free",
+  "openrouter/free",
+];
+
 async function callOpenRouter(
   connections: OpenRouterConnection[],
   messages: Array<{ role: string; content: any }>,
   reasoningEffort: "low" | "medium" | "high" = "low",
-  options: { timeoutMs?: number; totalBudgetMs?: number; jsonMode?: boolean } = {}
+  options: { timeoutMs?: number; totalBudgetMs?: number; jsonMode?: boolean; maxTokens?: number } = {}
 ): Promise<string> {
   if (!Array.isArray(connections) || connections.length === 0) {
     throw badRequestError("OpenRouter API Key မရှိသေးပါ။ Key ထည့်ပါ။");
   }
 
-  const configuredMaxTokens = Number(process.env.OPENROUTER_MAX_TOKENS || 16000);
-  const maxTokens = Number.isFinite(configuredMaxTokens) && configuredMaxTokens > 0 ? configuredMaxTokens : 16000;
+  const defaultMaxTokens = Number(process.env.OPENROUTER_MAX_TOKENS || 8192);
+  const requestedMaxTokens = options.maxTokens ?? defaultMaxTokens;
+  const maxTokens = Number.isFinite(requestedMaxTokens) && requestedMaxTokens > 0 ? requestedMaxTokens : 8192;
 
-  const configuredCallTimeout = Number(options.timeoutMs || process.env.OPENROUTER_TIMEOUT_MS || 30000);
-  const callTimeoutMs = Number.isFinite(configuredCallTimeout) && configuredCallTimeout > 0 ? configuredCallTimeout : 30000;
+  const configuredCallTimeout = Number(options.timeoutMs || process.env.OPENROUTER_TIMEOUT_MS || 28000);
+  const callTimeoutMs = Number.isFinite(configuredCallTimeout) && configuredCallTimeout > 0 ? configuredCallTimeout : 28000;
   const totalBudgetMs = Number(options.totalBudgetMs || process.env.SCAN_TIMEOUT_MS || 55000);
 
   const reasoningOverride = String(process.env.OPENROUTER_REASONING || "").trim().toLowerCase();
@@ -1038,6 +1146,7 @@ async function callOpenRouter(
   const ordered = openRouterConnectionPool.orderBy(connections, openRouterConnectionIdentity);
   const startedAt = Date.now();
   const tried: string[] = [];
+  const attemptedStatuses: number[] = [];
   let lastError: any = null;
 
   // One connection is one key + endpoint + model bundle. When it fails for any
@@ -1082,9 +1191,9 @@ async function callOpenRouter(
       return content;
     } catch (err: any) {
       lastError = err;
-      const status = Number(err?.status);
-      // These failures belong to one account's quota/credentials, not to the
-      // whole pool, so cool that connection down before trying the next one.
+      const status = Number(err?.status) || 0;
+      attemptedStatuses.push(status);
+      if (err?.fatal) break;
       const keyLevelFailure = status === 401 || status === 402 || status === 403 || status === 429;
       if (keyLevelFailure) {
         openRouterConnectionPool.noteIdentityFailure(openRouterConnectionIdentity(connection), status);
@@ -1099,13 +1208,71 @@ async function callOpenRouter(
     }
   }
 
+  // If saved openrouter.ai connections hit 402 (credits exhausted), 404/400 (retired/invalid model slug),
+  // 429, or 504 timeout, automatically fall back across reliable OpenRouter vision/free models.
+  const openRouterHostConns = ordered.filter((c) => {
+    try {
+      return /(^|\.)openrouter\.ai$/i.test(new URL(c.endpoint).hostname);
+    } catch {
+      return false;
+    }
+  });
+  const allAuthFailed = attemptedStatuses.length > 0 && attemptedStatuses.every((s) => s === 401 || s === 403);
+  if (openRouterHostConns.length > 0 && !lastError?.fatal && !allAuthFailed) {
+    const any402 = attemptedStatuses.includes(402);
+    const triedModels = new Set(tried);
+    const fallbackPool = [
+      ...(any402 ? [] : OPENROUTER_VISION_PAID_FALLBACKS),
+      ...(hasImage ? OPENROUTER_VISION_FREE_FALLBACKS : OPENROUTER_TEXT_FREE_FALLBACKS),
+    ].filter((m) => !triedModels.has(m));
+
+    const uniqueKeyConns: OpenRouterConnection[] = [];
+    const seenKeys = new Set<string>();
+    for (const c of openRouterHostConns) {
+      const fp = keyFingerprint(c.key);
+      if (!seenKeys.has(fp)) {
+        seenKeys.add(fp);
+        uniqueKeyConns.push(c);
+      }
+    }
+
+    for (let fbIdx = 0; fbIdx < fallbackPool.length; fbIdx += 1) {
+      const remaining = totalBudgetMs - (Date.now() - startedAt);
+      if (remaining < 3000) break;
+      const fallbackModel = fallbackPool[fbIdx];
+      const conn = uniqueKeyConns[fbIdx % uniqueKeyConns.length];
+      tried.push(fallbackModel);
+      try {
+        await assertSafeEndpoint(conn.endpoint);
+        const content = await callOpenRouterModel({
+          apiKey: conn.key,
+          messages,
+          model: fallbackModel,
+          targetUrl: conn.endpoint,
+          maxTokens,
+          timeoutMs: Math.min(callTimeoutMs, remaining),
+          initialDisableReasoning: true,
+          effectiveEffort: "low",
+          jsonMode: !isFreeOpenRouterModel(fallbackModel) && (options.jsonMode ?? true),
+        });
+        console.log(
+          `[openrouter] answered via fallback model ${fallbackModel} after ${Date.now() - startedAt}ms`
+        );
+        return content;
+      } catch (fbErr: any) {
+        lastError = fbErr;
+        if (fbErr?.fatal) break;
+      }
+    }
+  }
+
   if (!lastError && tried.length === 0) {
     throw badRequestError(
       "OpenRouter အတွက် ပုံဖတ်နိုင်သော (image) model မရှိပါ။ Settings တွင် image ပံ့ပိုးသော model ရွေးပါ။"
     );
   }
-  if (lastError && (tried.length > 1 || ordered.length > 1)) {
-    const suffix = ` (tried: ${tried.join(" → ") || ordered[0].model}; connections: ${ordered.length})`;
+  if (lastError && tried.length > 1) {
+    const suffix = ` (tried: ${tried.join(" → ")})`;
     const wrapped: any = new Error(`${String(lastError.message || lastError).slice(0, 300)}${suffix}`);
     wrapped.status = lastError.status;
     wrapped.provider = lastError.provider;
@@ -1318,11 +1485,11 @@ export async function createApp(
   app.use(express.json({ limit: maxBodySize }));
   app.use(express.urlencoded({ limit: maxBodySize, extended: true }));
 
-  const scanLimiter = createRateLimiter("scan", 60_000, 12);
-  const compareLimiter = createRateLimiter("compare", 60_000, 20);
+  const scanLimiter = createRateLimiter("scan", 60_000, 24);
+  const compareLimiter = createRateLimiter("compare", 60_000, 24);
   const testLimiter = createRateLimiter("connection test", 60_000, 30);
   const teamNamesLimiter = createRateLimiter("team names", 60_000, 120);
-  const teamGenerationLimiter = createRateLimiter("team-list generation", 60_000, 5);
+  const teamGenerationLimiter = createRateLimiter("team-list generation", 60_000, 8);
   const teamSheetWriteLimiter = createRateLimiter("team-list sheet writes", 60_000, 5);
 
   // Status only. Reporting whether a server key exists tells a stranger
@@ -1403,7 +1570,9 @@ export async function createApp(
       serverOpenRouterConfigured: Boolean(
         parseApiKeyList([process.env.OPENROUTER_API_KEYS, process.env.OPENROUTER_API_KEY]).length
       ),
-      serverGeminiConfigured: Boolean(String(process.env.GEMINI_API_KEY || "").trim()),
+      serverGeminiConfigured: Boolean(
+        parseApiKeyList([process.env.GEMINI_API_KEYS, process.env.GEMINI_API_KEY]).length
+      ),
     });
   });
 
@@ -1472,17 +1641,15 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
             { role: "user", content: prompt },
           ],
           "low",
-          { timeoutMs: 25_000, totalBudgetMs: 48_000 }
+          { timeoutMs: 25_000, totalBudgetMs: 48_000, maxTokens: 6144 }
         );
       } else {
-        const key = resolveGeminiKey(customApiKey);
-        if (!key) {
+        const geminiKeys = resolveGeminiKeys(customApiKey);
+        if (geminiKeys.length === 0) {
           return res.status(400).json({ error: "Gemini API Key မရှိသေးပါ။ ဆက်တင်များထဲတွင် ထည့်ပါ။" });
         }
-        const { GoogleGenAI } = await import("@google/genai");
-        const ai = new GoogleGenAI({ apiKey: key });
-        const response = await callGeminiWithRetry(
-          ai,
+        const response = await callGeminiWithKeys(
+          geminiKeys,
           {
             contents: { parts: [{ text: prompt }] },
             config: {
@@ -1496,9 +1663,9 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
             models: getTeamNameModelChain(),
             thinkingLevel: "minimal",
             maxRetries: 1,
-            timeoutMs: 30_000,
+            timeoutMs: 25_000,
             totalBudgetMs: 48_000,
-            hedgeMs: Math.min(Number(process.env.SCAN_MODEL_FAILOVER_MS || 5000), 5_000),
+            hedgeMs: Math.min(Number(process.env.SCAN_MODEL_FAILOVER_MS || 4500), 4_500),
           }
         );
         raw = response.text || "";
@@ -1603,6 +1770,7 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
 
     const unlockToken = String(req.body?.unlockToken || "").trim();
     const explicit = String(req.body?.approvalToken || "").trim();
+    const requestedOpen = req.body?.saveMode === "open" || req.body?.mode === "open";
     // A signed unlock is only meaningful on a sheet that allows key-less saves.
     const redeemUnlock = !autoMode && /^u1\./.test(unlockToken);
     if (configuredToken && !autoMode && !redeemUnlock) {
@@ -1613,7 +1781,8 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
       }
     }
     const outgoingToken = configuredToken || explicit;
-    if (!redeemUnlock && !outgoingToken) {
+    const directOpen = !autoMode && requestedOpen && (!configuredToken || configuredToken === "open");
+    if (!redeemUnlock && !outgoingToken && !directOpen) {
       return res.status(400).json({ error: "အတည်ပြုသော့ (TEAM_SHEETS_WRITE_TOKEN) ထည့်ပါ — သို့မဟုတ် “သော့မပါဘဲ သိမ်းမည်” ကို ရွေးပါ။" });
     }
 
@@ -1704,9 +1873,13 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify(redeemUnlock
-          ? { action: "save", mode: "open", unlock: unlockToken, league, teams }
-          : { action: "save", token: outgoingToken, league, teams }),
+        body: JSON.stringify(
+          redeemUnlock
+            ? { action: "save", mode: "open", unlock: unlockToken, league, teams }
+            : directOpen
+            ? { action: "save", mode: "open", league, teams }
+            : { action: "save", token: outgoingToken, league, teams }
+        ),
         redirect: endpointIsLoopback ? "manual" : "follow",
         signal: controller.signal,
       });
@@ -1720,12 +1893,17 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
         const message = looksLikeHtml
           ? "Apps Script မှ JSON မဟုတ်ဘဲ ဝက်ဘ်စာမျက်နှာ ပြန်လာသည်။ Web App ကို “Anyone” ဖြင့် deploy ထားကြောင်း စစ်ပါ။"
           : String(result?.error || `Google Sheet က HTTP ${response.status} ပြန်ပေးသည်။`);
-        const hint = result?.needsKey ? " Sheet ရှင်က Apps Script ထဲ “အတည်ပြုသော့ ထည့်မည်” ကို တစ်ခါ နှိပ်ပေးရမည်။" : "";
+        const isUnauthorizedOpen = (directOpen || redeemUnlock) && /unauthorized/i.test(message);
+        const hint = result?.needsKey
+          ? " Apps Script ထဲက TEAM_SHEETS_WRITE_TOKEN ကို “သော့နှင့်” နေရာမှာ တစ်ကြိမ် ထည့်သိမ်းပါ — သို့မဟုတ် Code.gs ကို အပ်ဒိတ်လုပ်ပြီး TEAM_SHEETS_ALLOW_OPEN = true ဖြင့် Deploy အသစ်တင်ပါ။"
+          : isUnauthorizedOpen
+          ? " Apps Script → Script Properties ထဲတွင် TEAM_SHEETS_ALLOW_OPEN = true ထည့်၍ New deployment ပြန်လုပ်ပါ — သို့မဟုတ် “သော့နှင့်” ကို ရွေးပြီး TEAM_SHEETS_WRITE_TOKEN ထည့်ပါ။"
+          : "";
         return res.status(502).json({ error: (message + hint).slice(0, 400) });
       }
       return res.json({
         ok: true,
-        mode: redeemUnlock ? "open" : autoMode ? "auto" : "key",
+        mode: redeemUnlock || directOpen ? "open" : autoMode ? "auto" : "key",
         ...(typeof result.unlockToken === "string" && result.unlockToken ? { unlockToken: result.unlockToken } : {}),
         addedTeams: Number(result.addedTeams) || 0,
         addedAliases: Number(result.addedAliases) || 0,
@@ -1820,65 +1998,70 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
         });
       }
 
-      const key = resolveGeminiKey(customApiKey);
-      if (!key) {
+      const geminiKeys = resolveGeminiKeys(customApiKey);
+      if (geminiKeys.length === 0) {
         return res.status(400).json({
           error: "Gemini API Key မရှိသေးပါ။ Key ထည့်ပါ (သို့မဟုတ် .env / .env.local တွင် GEMINI_API_KEY ထည့်ပါ)။",
         });
       }
 
-      // A bare "fetch failed" here means this machine cannot reach Google at
-      // all (no internet, VPN/proxy, firewall) — report that, not the raw text.
-      // A connect timeout right after the laptop wakes or the VPN reconnects is
-      // usually transient, so pause briefly and try once more before giving up.
-      let probe: Response | null = null;
-      let probeFailure: any = null;
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        try {
-          probe = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", {
-            headers: { "x-goog-api-key": key },
-            signal: AbortSignal.timeout(20_000),
-          });
-          probeFailure = null;
-          break;
-        } catch (probeErr: any) {
-          probeFailure = probeErr;
-          if (!isNetworkFailure(probeErr) || attempt === 2) break;
-          await new Promise((resolve) => setTimeout(resolve, 800));
+      const probeGeminiKey = async (key: string) => {
+        let probe: Response | null = null;
+        let probeFailure: any = null;
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try {
+            probe = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", {
+              headers: { "x-goog-api-key": key },
+              signal: AbortSignal.timeout(20_000),
+            });
+            probeFailure = null;
+            break;
+          } catch (probeErr: any) {
+            probeFailure = probeErr;
+            if (!isNetworkFailure(probeErr) || attempt === 2) break;
+            await new Promise((resolve) => setTimeout(resolve, 800));
+          }
         }
-      }
-      if (!probe) {
-        return res.status(502).json({ error: describeFetchFailure(probeFailure, "Gemini") });
-      }
-      const rawBody = await probe.text().catch(() => "");
-      let data: any = {};
-      try {
-        data = rawBody ? JSON.parse(rawBody) : {};
-      } catch {
-        data = {};
-      }
-      if (!probe.ok && /user location is not supported/i.test(data?.error?.message || "")) {
-        // Region block from Google: show only Google's own sentence.
-        return res.status(400).json({ error: data.error.message });
-      }
-      if (!probe.ok) {
-        // Surface Google's own message and reason. A non-JSON body (HTML or plain text)
-        // usually means a proxy, VPN or region block rather than a bad key.
-        const googleStatus = data?.error?.status ? ` ${data.error.status}` : "";
-        const snippet = !data?.error ? rawBody.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200) : "";
-        const detail = data?.error?.message || snippet || "no details returned";
-        return res.status(400).json({
-          error: `Gemini rejected the key (HTTP ${probe.status}${googleStatus}): ${detail}`,
-        });
-      }
+        if (!probe) {
+          return { ok: false, networkFailure: probeFailure, status: 502, error: describeFetchFailure(probeFailure, "Gemini"), availableModels: [] as string[] };
+        }
+        const rawBody = await probe.text().catch(() => "");
+        let data: any = {};
+        try {
+          data = rawBody ? JSON.parse(rawBody) : {};
+        } catch {
+          data = {};
+        }
+        if (!probe.ok && /user location is not supported/i.test(data?.error?.message || "")) {
+          return { ok: false, status: 400, error: String(data.error.message), availableModels: [] as string[] };
+        }
+        if (!probe.ok) {
+          const googleStatus = data?.error?.status ? ` ${data.error.status}` : "";
+          const snippet = !data?.error ? rawBody.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200) : "";
+          const detail = data?.error?.message || snippet || "no details returned";
+          return { ok: false, status: 400, error: `Gemini rejected the key (HTTP ${probe.status}${googleStatus}): ${detail}`, availableModels: [] as string[] };
+        }
+        const availableModels: string[] = Array.isArray(data.models)
+          ? data.models.map((m: any) => String(m?.name || "").replace(/^models\//, ""))
+          : [];
+        return { ok: true, status: 200, error: "", availableModels };
+      };
 
-      const availableModels: string[] = Array.isArray(data.models)
-        ? data.models.map((m: any) => String(m?.name || "").replace(/^models\//, ""))
-        : [];
+      const keyResults = await Promise.all(geminiKeys.map(probeGeminiKey));
+      const validResult = keyResults.find((r) => r.ok);
+      if (!validResult) {
+        const first = keyResults[0];
+        return res.status(first.status === 502 ? 502 : 400).json({ error: first.error });
+      }
+      const validCount = keyResults.filter((r) => r.ok).length;
+      const availableModels = validResult.availableModels;
       return res.json({
         ok: true,
         provider: "gemini",
-        message: "Gemini API key is valid.",
+        message:
+          keyResults.length > 1
+            ? `Gemini API key ${validCount}/${keyResults.length} valid.`
+            : "Gemini API key is valid.",
         defaultModelAvailable: resolveGeminiModels().some((m) => availableModels.includes(m)),
         availableModels: resolveGeminiModels().map((m) => ({ model: m, available: availableModels.includes(m) })),
       });
@@ -1978,21 +2161,7 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
         return res.status(400).json({ error: "Invalid sheet type. Must be 'local' or 'online'." });
       }
 
-      // A Local sheet is the hard case: seven columns, Burmese text, red/struck
-      // prices and a narrow G ↓ column. The lite model with minimal thinking
-      // drops rows and G ↓ values there, so in balanced mode Local starts on a
-      // full flash model with more thinking. Online stays on the fast preset.
-      const basePreset = SCAN_MODE_PRESETS[mode];
-      const preset =
-        sheetType === "local" && mode === "balanced"
-          ? {
-              models: ["gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.8-flash"],
-              thinkingLevel: "low",
-              fastFallback: basePreset.fastFallback,
-              hedgeMs: basePreset.hedgeMs,
-              runNameCheck: basePreset.runNameCheck,
-            }
-          : basePreset;
+      const preset = SCAN_MODE_PRESETS[mode];
       const geminiThinkingLevel = preset.thinkingLevel;
       const openRouterEffort: "low" | "medium" | "high" =
         geminiThinkingLevel === "high" ? "high" : geminiThinkingLevel === "medium" ? "medium" : "low";
@@ -2244,7 +2413,8 @@ CRITICAL ACCURACY RULES:
           contentParts.push({ type: "text", text: `${sheetType.toUpperCase()} text notes:\n${text}` });
         }
 
-        const openRouterCallTimeoutMs = mode === "fast" ? 18_000 : mode === "balanced" ? 28_000 : 38_000;
+        const openRouterCallTimeoutMs = mode === "fast" ? 16_000 : mode === "balanced" ? 25_000 : 38_000;
+        const openRouterMaxTokens = mode === "fast" ? 6144 : 8192;
         // The extra name-check call spends another request, so skip it when
         // every saved connection is on a free-tier model.
         const hasMeteredConnection = openRouterConnections.some(
@@ -2267,7 +2437,7 @@ CRITICAL ACCURACY RULES:
               },
             ],
             "low",
-            { timeoutMs: Math.min(nameCheckMs, 18_000), totalBudgetMs: Math.min(nameCheckMs + 4000, 22_000) }
+            { timeoutMs: Math.min(nameCheckMs, 16_000), totalBudgetMs: Math.min(nameCheckMs + 4000, 22_000), maxTokens: 4096 }
           )
             .then((nameRaw) => {
               const nameParsed = parseJsonStrict(nameRaw, "local name check");
@@ -2301,19 +2471,17 @@ CRITICAL ACCURACY RULES:
             { role: "user", content: contentParts },
           ],
           openRouterEffort,
-          { timeoutMs: openRouterCallTimeoutMs, totalBudgetMs: mainScanBudgetMs }
+          { timeoutMs: openRouterCallTimeoutMs, totalBudgetMs: mainScanBudgetMs, maxTokens: openRouterMaxTokens }
         );
         console.log(`[scan ${sheetType}/${mode}] completed via ${apiProvider} (${chosenModel}) in ${Date.now() - scanStartedAt}ms`);
       } else {
-        const geminiKey = resolveGeminiKey(customApiKey);
-        if (!geminiKey) {
+        const geminiKeys = resolveGeminiKeys(customApiKey);
+        if (geminiKeys.length === 0) {
           return res.status(400).json({
             error: "Gemini API Key မရှိသေးပါ။ Settings တွင် API Key ထည့်သွင်းပါ (သို့မဟုတ် .env / .env.local တွင် GEMINI_API_KEY ထည့်ပါ)။",
           });
         }
 
-        const { GoogleGenAI } = await import("@google/genai");
-        const ai = new GoogleGenAI({ apiKey: geminiKey });
         const contents: any[] = [{ text: prompt }];
 
         if (image) {
@@ -2354,8 +2522,8 @@ CRITICAL ACCURACY RULES:
             { text: "[Above is LOCAL ODDS SHEET]" },
           ];
           const nameModels = getTeamNameModelChain();
-          parallelNameCheckPromise = callGeminiWithRetry(
-            ai,
+          parallelNameCheckPromise = callGeminiWithKeys(
+            geminiKeys,
             {
               contents: { parts: nameContents },
               config: {
@@ -2370,7 +2538,7 @@ CRITICAL ACCURACY RULES:
               models: nameModels,
               thinkingLevel: mode === "accurate" ? "low" : "minimal",
               maxRetries: 1,
-              hedgeMs: 4500,
+              hedgeMs: 4000,
               totalBudgetMs: Math.min(nameCheckMs + 4000, 22_000),
             }
           )
@@ -2396,8 +2564,8 @@ CRITICAL ACCURACY RULES:
             });
         }
 
-        const response = await callGeminiWithRetry(
-          ai,
+        const response = await callGeminiWithKeys(
+          geminiKeys,
           {
             contents: { parts: contents },
             config: {
@@ -2606,21 +2774,24 @@ Return ONLY valid JSON: { "pairs": [ { "localIndex": number, "onlineIndex": numb
           if (apiProvider === "openrouter") {
             const openRouterConnections = resolveOpenRouterConnections(req.body);
             if (openRouterConnections.length > 0) {
-              pairRaw = await callOpenRouter(openRouterConnections, [
-                {
-                  role: "system",
-                  content: "You match football fixture team names across Burmese and English. Output ONLY valid JSON.",
-                },
-                { role: "user", content: pairPrompt },
-              ]);
+              pairRaw = await callOpenRouter(
+                openRouterConnections,
+                [
+                  {
+                    role: "system",
+                    content: "You match football fixture team names across Burmese and English. Output ONLY valid JSON.",
+                  },
+                  { role: "user", content: pairPrompt },
+                ],
+                "low",
+                { timeoutMs: 20_000, totalBudgetMs: 25_000, maxTokens: 4096 }
+              );
             }
           } else {
-            const geminiKey = resolveGeminiKey(customApiKey);
-            if (geminiKey) {
-              const { GoogleGenAI } = await import("@google/genai");
-              const ai = new GoogleGenAI({ apiKey: geminiKey });
-              const response = await callGeminiWithRetry(
-                ai,
+            const geminiKeys = resolveGeminiKeys(customApiKey);
+            if (geminiKeys.length > 0) {
+              const response = await callGeminiWithKeys(
+                geminiKeys,
                 {
                   contents: pairPrompt,
                   config: {
