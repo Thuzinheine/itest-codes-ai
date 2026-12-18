@@ -1556,6 +1556,12 @@ export async function createApp(
   const teamGenerationLimiter = createRateLimiter("team-list generation", 60_000, 8);
   const teamSheetWriteLimiter = createRateLimiter("team-list sheet writes", 60_000, 5);
   const liveScoresLimiter = createRateLimiter("live scores", 60_000, 60);
+  // Club crests get their own bucket, and a far larger one. One screen of
+  // fixtures asks for ~230 crests at once, so sharing the live-score budget
+  // meant most of them came back 429 and the page rendered without logos —
+  // which is exactly how it looked on a phone, where nothing was cached yet.
+  // The responses are small immutable PNGs, so a high ceiling is safe.
+  const teamLogoLimiter = createRateLimiter("team logo", 60_000, 600);
 
   /** One upstream call per day per interval, shared by every open tab. */
   const LIVE_SCORES_TTL_MS = 45_000;
@@ -1586,7 +1592,7 @@ export async function createApp(
   // Authorization header, so a guarded route would render every crest broken.
   // What is served is public club artwork, never anything belonging to a user,
   // and the path shape is whitelisted above.
-  app.get("/api/team-logo", liveScoresLimiter, asyncRoute(async (req, res) => {
+  app.get("/api/team-logo", teamLogoLimiter, asyncRoute(async (req, res) => {
     const logoPath = normalizeLogoPath(String(req.query.path || ""));
     if (!logoPath) {
       res.status(400).json({ error: "Invalid logo path." });

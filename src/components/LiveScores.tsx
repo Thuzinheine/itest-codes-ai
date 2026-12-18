@@ -352,34 +352,36 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   };
 
   /**
-   * Club crest, with the colour strip as the fallback.
+   * Club crest, with the initials badge as the fallback.
    *
-   * The feed does not carry a crest for every club and the proxy can 404, so
-   * the image is allowed to fail silently: `failed` swaps in an initials badge
-   * that keeps the two rows aligned instead of collapsing the layout.
+   * The feed does not carry a crest for every club, so the image is allowed to
+   * fail: `failed` swaps in an initials badge that keeps the two rows aligned.
+   * The failure that was actually biting on phones was not a missing file but a
+   * burst of crest requests hitting the rate limiter, which is fixed on the
+   * server side; here the image simply loads eagerly, because the list is short
+   * and lazy loading deferred crests past the point the user had scrolled to.
    */
   const crest = (team: LiveMatch["home"], dimmed: boolean) => {
     const initials = team.short.slice(0, 3);
     const bg = team.color || (isLight ? "#e2e8f0" : "#1e293b");
     return (
       <span
-        className={`relative flex h-6 w-6 shrink-0 items-center justify-center ${dimmed ? "opacity-55" : ""}`}
+        className={`relative flex h-7 w-7 shrink-0 items-center justify-center ${dimmed ? "opacity-55" : ""}`}
         aria-hidden="true"
       >
         {team.logo && !failedLogos.has(team.logo) ? (
           <img
             src={`/api/team-logo?path=${encodeURIComponent(team.logo)}`}
             alt=""
-            width={24}
-            height={24}
-            loading="lazy"
+            width={28}
+            height={28}
             decoding="async"
             onError={() => setFailedLogos((prev) => new Set(prev).add(team.logo!))}
-            className="h-6 w-6 object-contain"
+            className="h-7 w-7 object-contain"
           />
         ) : (
           <span
-            className="flex h-6 w-6 items-center justify-center rounded-full text-[9px] font-bold leading-none text-white"
+            className="flex h-7 w-7 items-center justify-center rounded-full text-[10px] font-bold leading-none text-white"
             style={{ backgroundColor: bg }}
           >
             {initials}
@@ -484,20 +486,23 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
         </label>
       </div>
 
-      {/* Search + live-only filter */}
+      {/* Search + live-only filter.
+          On a phone the field spans the full width and is taller than the
+          44px minimum: at 44px it read as cramped next to a full-width date
+          row, and this is the control people actually reach for. */}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
         <label
-          className={`flex h-11 min-w-0 flex-1 items-center gap-2 rounded-xl border px-3 ${
+          className={`flex min-h-12 min-w-0 flex-1 items-center gap-2.5 rounded-xl border px-3.5 transition focus-within:border-emerald-500/60 focus-within:ring-2 focus-within:ring-emerald-500/20 ${
             isLight ? "border-slate-200 bg-white" : "border-slate-800 bg-slate-900"
           }`}
         >
-          <Search className={`h-4 w-4 shrink-0 ${muted}`} />
+          <Search className={`h-4.5 w-4.5 shrink-0 ${muted}`} strokeWidth={2.2} />
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={copy.searchPlaceholder}
             inputMode="search"
-            className={`h-full w-full min-w-0 bg-transparent text-base outline-none ${strong}`}
+            className={`h-12 w-full min-w-0 bg-transparent text-base outline-none placeholder:opacity-60 ${strong}`}
             style={{ fontSize: "16px" }}
           />
           {query && (
@@ -505,9 +510,9 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
               type="button"
               onClick={() => setQuery("")}
               aria-label={language === "mm" ? "ရှာဖွေမှု ရှင်းရန်" : "Clear search"}
-              className={`shrink-0 rounded-full p-1 ${chipIdle}`}
+              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${chipIdle}`}
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-4 w-4" />
             </button>
           )}
         </label>
@@ -515,7 +520,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           type="button"
           onClick={() => setLiveOnly((value) => !value)}
           aria-pressed={liveOnly}
-          className={`inline-flex h-11 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
+          className={`inline-flex min-h-12 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
             liveOnly ? chipActive : chipIdle
           }`}
         >
@@ -653,15 +658,27 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           {sections.map(({ league, matches: leagueMatches }) => (
             <section key={league.id} className={`overflow-hidden rounded-2xl border ${card}`}>
               <div
-                className={`flex items-center gap-2 border-b px-4 py-2.5 ${
+                className={`flex items-center gap-2.5 border-b px-4 py-3 ${
                   isLight ? "border-slate-200 bg-slate-50" : "border-slate-800 bg-slate-950/40"
                 }`}
               >
-                <span className="min-w-0 flex-1 truncate text-xs font-bold uppercase tracking-wide opacity-90">
+                {league.hasLive && (
+                  <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-60" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                  </span>
+                )}
+                <span className={`min-w-0 flex-1 truncate text-sm font-bold tracking-tight ${strong}`}>
                   {league.name}
                 </span>
                 {league.country && (
-                  <span className={`shrink-0 text-xs font-medium ${muted}`}>{league.country}</span>
+                  <span
+                    className={`hidden shrink-0 rounded-md px-1.5 py-0.5 text-xs font-medium sm:inline ${
+                      isLight ? "bg-slate-200/70 text-slate-600" : "bg-slate-800 text-slate-400"
+                    }`}
+                  >
+                    {league.country}
+                  </span>
                 )}
                 <span className={`shrink-0 text-xs font-semibold tabular-nums ${muted}`}>
                   {league.count}
