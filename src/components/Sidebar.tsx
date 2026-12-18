@@ -30,6 +30,7 @@ import {
   ScanText,
   Settings as SettingsIcon,
   Users,
+  X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { BrandLogo } from "./BrandLogo";
@@ -162,86 +163,82 @@ export function Sidebar({
   const easeRail = "ease-[cubic-bezier(0.22,1,0.36,1)]";
 
   return (
-    <aside
-      id="app-drawer"
-      className={`w-full border-r shrink-0 flex flex-col will-change-[width] transition-[width,background-color,border-color] duration-[220ms] ${easeRail} z-30 md:h-screen ${
-        collapsed ? "md:w-sidebar-collapsed" : "md:w-sidebar"
-      } ${isLight ? "bg-white border-slate-200 shadow-sm" : "bg-slate-900 border-slate-800"}`}
-    >
-      {/* Brand block shares the same 14px (px-3.5) horizontal inset as nav/footer
-          so collapsing gently glides the toggle into the exact 44px center axis. */}
-      <div
-        className={`h-header px-3.5 border-b flex items-center shrink-0 ${
-          isLight ? "border-slate-200" : "border-slate-800/60"
+    <>
+      {/* Phone: the drawer slides over the page (Facebook-style) instead of
+          stacking a second bar above the header. Tapping the dimmed page or
+          pressing Escape closes it. */}
+      {mobileMenuOpen && (
+        <div
+          aria-hidden="true"
+          onClick={onToggleMobile}
+          className="fixed inset-0 z-30 bg-slate-950/60 backdrop-blur-[2px] md:hidden animate-fadeIn"
+        />
+      )}
+
+      <aside
+        id="app-drawer"
+        className={`fixed inset-y-0 left-0 z-40 w-[min(18rem,86vw)] border-r flex flex-col will-change-[width,transform] transition-[transform,width,background-color,border-color] duration-[220ms] ${easeRail} md:static md:inset-auto md:z-30 md:shrink-0 md:h-screen md:translate-x-0 ${
+          mobileMenuOpen ? "translate-x-0" : "-translate-x-full"
+        } ${collapsed ? "md:w-sidebar-collapsed" : "md:w-sidebar"} ${
+          isLight ? "bg-white border-slate-200 shadow-sm" : "bg-slate-900 border-slate-800"
         }`}
       >
-        <div className="min-w-0 flex-1 overflow-hidden">
-          <div
-            className={`flex w-full md:w-[216px] items-center gap-2.5 pr-2 whitespace-nowrap transition-[opacity,transform] duration-200 ${easeRail} ${
-              collapsed ? "md:opacity-0 md:-translate-x-2 md:pointer-events-none" : "opacity-100 translate-x-0"
-            }`}
-          >
-            <BrandLogo size={36} className="shrink-0 drop-shadow-sm" />
-            <div className="min-w-0">
-              <h1
-                className={`font-bold text-[13px] leading-tight truncate ${
-                  isLight
-                    ? "text-slate-900"
-                    : "bg-gradient-to-r from-emerald-400 to-teal-200 bg-clip-text text-transparent"
-                }`}
-              >
-                {t("appName")}
-              </h1>
-              <span
-                className={`block text-[11px] font-medium leading-tight truncate ${
-                  isLight ? "text-emerald-600" : "text-emerald-500"
-                }`}
-              >
-                {t("appSub")}
-              </span>
+        {/* Brand block shares the same 14px (px-3.5) horizontal inset as nav/footer
+            so collapsing gently glides the toggle into the exact 44px center axis. */}
+        <div
+          className={`h-header px-3.5 border-b flex items-center shrink-0 pt-[env(safe-area-inset-top)] md:pt-0 ${
+            isLight ? "border-slate-200" : "border-slate-800/60"
+          }`}
+        >
+          <div className="min-w-0 flex-1 overflow-hidden">
+            <div
+              className={`flex w-full md:w-[216px] items-center gap-2.5 pr-2 whitespace-nowrap transition-[opacity,transform] duration-200 ${easeRail} ${
+                collapsed ? "md:opacity-0 md:-translate-x-2 md:pointer-events-none" : "opacity-100 translate-x-0"
+              }`}
+            >
+              <BrandLogo size={36} className="shrink-0 drop-shadow-sm" />
+              <div className="min-w-0">
+                <h1
+                  className={`font-bold text-[13px] leading-tight truncate ${
+                    isLight
+                      ? "text-slate-900"
+                      : "bg-gradient-to-r from-emerald-400 to-teal-200 bg-clip-text text-transparent"
+                  }`}
+                >
+                  {t("appName")}
+                </h1>
+                <span
+                  className={`block text-[11px] font-medium leading-tight truncate ${
+                    isLight ? "text-emerald-600" : "text-emerald-500"
+                  }`}
+                >
+                  {t("appSub")}
+                </span>
+              </div>
             </div>
           </div>
-        </div>
 
-        {/* Mobile: opens and closes the full drawer. */}
-        <button
-          type="button"
-          onClick={onToggleMobile}
-          aria-label={mobileMenuOpen ? closeLabel : openLabel}
-          aria-expanded={mobileMenuOpen}
-          aria-controls="app-drawer"
-          className={`inline-flex md:hidden ml-auto ${toggleButton}`}
-        >
-          <span className="relative flex h-5 w-5 items-center justify-center">
-            <PanelLeftClose
-              aria-hidden="true"
-              strokeWidth={2.2}
-              className={`absolute h-5 w-5 transition-[transform,opacity] duration-200 ${
-                mobileMenuOpen ? "opacity-100 scale-100" : "opacity-0 scale-75"
-              }`}
-            />
-            <PanelLeftOpen
-              aria-hidden="true"
-              strokeWidth={2.2}
-              className={`absolute h-5 w-5 transition-[transform,opacity] duration-200 ${
-                mobileMenuOpen ? "opacity-0 scale-75" : "opacity-100 scale-100"
-              }`}
-            />
-          </span>
-          <span role="tooltip" className={`${tooltipPosition} ${tooltipLook}`}>
-            {mobileMenuOpen ? closeLabel : openLabel}
-          </span>
-        </button>
+          {/* Mobile: closes the slide-over drawer. Completes a 44px target. */}
+          <button
+            type="button"
+            onClick={onToggleMobile}
+            aria-label={closeLabel}
+            aria-expanded={mobileMenuOpen}
+            aria-controls="app-drawer"
+            className={`inline-flex md:hidden ml-auto ${toggleButton}`}
+          >
+            <X aria-hidden="true" strokeWidth={2.4} className="h-5 w-5" />
+          </button>
 
-        {/* Desktop: collapses the drawer to the icon rail. */}
-        <button
-          type="button"
-          onClick={onToggleCollapse}
-          aria-label={collapsed ? openLabel : closeLabel}
-          aria-expanded={!collapsed}
-          aria-controls="app-drawer"
-          className={`hidden md:inline-flex shrink-0 ${toggleButton}`}
-        >
+          {/* Desktop: collapses the drawer to the icon rail. */}
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            aria-label={collapsed ? openLabel : closeLabel}
+            aria-expanded={!collapsed}
+            aria-controls="app-drawer"
+            className={`hidden md:inline-flex shrink-0 ${toggleButton}`}
+          >
           <span className="relative flex h-5 w-5 items-center justify-center">
             <PanelLeftClose
               aria-hidden="true"
@@ -266,9 +263,9 @@ export function Sidebar({
 
       <nav
         aria-label="Main"
-        className={`px-3.5 py-3 flex-col gap-nav-gap flex-1 ${
+        className={`px-3.5 py-3 flex flex-col gap-nav-gap flex-1 min-h-0 ${
           collapsed ? "overflow-y-auto md:overflow-visible" : "overflow-y-auto"
-        } ${mobileMenuOpen ? "flex" : "hidden"} md:flex`}
+        }`}
       >
         {items.map((item) => {
           const Icon = item.icon;
@@ -323,9 +320,9 @@ export function Sidebar({
 
       {/* Foot: provider status + Google profile. */}
       <div
-        className={`px-3.5 py-2.5 border-t shrink-0 ${
-          mobileMenuOpen ? "block" : "hidden md:block"
-        } ${isLight ? "border-slate-200" : "border-slate-800/60"}`}
+        className={`px-3.5 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t shrink-0 md:pb-2.5 ${
+          isLight ? "border-slate-200" : "border-slate-800/60"
+        }`}
       >
         <button
           onClick={() => onSelect("settings")}
@@ -511,5 +508,6 @@ export function Sidebar({
         )}
       </div>
     </aside>
+    </>
   );
 }

@@ -33,6 +33,7 @@ import {
   ZoomIn,
   Zap,
   Search,
+  Menu,
   List,
   LayoutGrid,
   Download,
@@ -45,7 +46,7 @@ import { GlobalSearch, type SearchHit } from "./components/GlobalSearch";
 import { GoogleSignInButton } from "./components/GoogleSignInButton";
 import { BrandLogo } from "./components/BrandLogo";
 import { ConfirmDialog } from "./components/ConfirmDialog";
-import { MobileAccountMenu } from "./components/MobileAccountMenu";
+import { useHideOnScroll } from "./hooks/useHideOnScroll";
 import {
   apiFetch,
   setApiAuthFailureHandler,
@@ -1104,6 +1105,8 @@ export default function App() {
   const [scanSubTab, setScanSubTab] = useState<"local" | "online">("local");
   const [isEditMode, setIsEditMode] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  /** The scrolling column. The header hides on downward scroll inside it. */
+  const scrollRef = useRef<HTMLDivElement>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [historyQuery, setHistoryQuery] = useState("");
@@ -2887,6 +2890,24 @@ export default function App() {
     setNeedsAuth(true);
   };
 
+  /** Sign-out always asks first: on a phone the sidebar profile and the header
+   *  avatar sit next to normal taps, and an accidental sign-out costs a full
+   *  Google re-login. */
+  const requestGoogleSignOut = () => {
+    setConfirmRequest({
+      title: language === "mm" ? "Google အကောင့်မှ ထွက်မည်လား?" : "Sign out of Google?",
+      description:
+        language === "mm"
+          ? "ထွက်လိုက်လျှင် ဒီစက်ပေါ်ရှိ Google Sheet ချိတ်ဆက်မှု ပြတ်သွားပြီး၊ ပြန်အသုံးပြုရန် Google ဖြင့် ထပ်ဝင်ရပါမည်။ သိမ်းထားသော ကြေးစာရွက်၊ မှတ်တမ်းနှင့် အသင်းစာရင်းများ မပျက်သွားပါ။"
+          : "The Google Sheet connection on this device will be disconnected and you will need to sign in again to keep scanning. Your saved scans, history and team lists are not deleted.",
+      confirmLabel: language === "mm" ? "ထွက်မည်" : "Sign out",
+      cancelLabel: language === "mm" ? "မထွက်တော့ပါ" : "Stay signed in",
+      tone: "danger",
+      icon: <LogOut className="h-5 w-5" />,
+      onConfirm: () => void handleGoogleSheetsSignOut(),
+    });
+  };
+
   const handleCreateGoogleSheet = async () => {
     const token = getGoogleSheetsAccessToken();
     if (!token) {
@@ -3660,6 +3681,21 @@ export default function App() {
       : "border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800"
   }`;
 
+  /** Facebook-style bar: hide on scroll down, return on scroll up. Disabled
+   *  while an overlay is open so a scroll can never hide the thing in use. */
+  const headerHidden = useHideOnScroll(scrollRef, !mobileMenuOpen && !searchOpen);
+
+  /** The phone drawer is a full-height overlay, so close it on Escape and stop
+   *  the page behind it from scrolling while it is open. */
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileMenuOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [mobileMenuOpen]);
+
   if (isCheckingAuth) {
     return (
       <div
@@ -3877,19 +3913,35 @@ export default function App() {
         keyActive={keyActive}
         maskedKey={maskedKey}
         googleUser={googleAuthUser}
-        onGoogleSignOut={() => void handleGoogleSheetsSignOut()}
+        onGoogleSignOut={requestGoogleSignOut}
       />
 
       {/* Main Content Area — the only column that scrolls. */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
+      <div ref={scrollRef} className="flex-1 flex flex-col min-w-0 overflow-y-auto">
         {/* Top bar — same h-header height and same px-shell gutter as the
-            page below it. Left: page title. Right: site-wide search + Google account. */}
+            page below it. Left: page title. Right: site-wide search.
+            Phones hide it on downward scroll and bring it back on any upward
+            swipe, so content gets the full small screen while reading. */}
         <header
-          className={`h-header px-shell md:px-shell-lg flex items-center justify-between gap-3 sticky top-0 z-20 shrink-0 backdrop-blur border-b ${
+          className={`h-header px-shell md:px-shell-lg flex items-center justify-between gap-3 sticky top-0 z-20 shrink-0 backdrop-blur border-b transition-transform duration-200 ease-out md:translate-y-0 ${
+            headerHidden ? "-translate-y-full" : "translate-y-0"
+          } ${
             isLight ? "bg-white/90 border-slate-200" : "bg-slate-900/90 border-slate-800"
           }`}
         >
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {/* Phone: opens the slide-over drawer. The drawer carries the brand
+                and nav, so the top bar only needs this one 44px control. */}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label={language === "mm" ? "ဘေးဘက်ဘား ဖွင့်ရန်" : "Open menu"}
+              aria-controls="app-drawer"
+              aria-expanded={mobileMenuOpen}
+              className={`-ml-2 inline-flex md:hidden ${headerIconButton}`}
+            >
+              <Menu className="h-5 w-5" strokeWidth={2.2} />
+            </button>
             <span
               className={`text-sm font-bold uppercase tracking-wide truncate ${
                 isLight ? "text-slate-700" : "text-slate-300"
@@ -3899,6 +3951,9 @@ export default function App() {
             </span>
           </div>
 
+          {/* The phone header keeps only search: the Google account already has
+              a card in the drawer footer, so an avatar here duplicated it and
+              crowded the 64px bar. Sign-out lives in that drawer card. */}
           <div className="flex flex-1 items-center justify-end gap-2 min-w-0">
             <GlobalSearch
               hits={searchHits}
@@ -3907,14 +3962,6 @@ export default function App() {
               onSelect={handleSearchSelect}
               className="hidden w-64 md:block xl:w-80"
             />
-            {googleAuthUser && (
-              <MobileAccountMenu
-                user={googleAuthUser}
-                isLight={isLight}
-                language={language}
-                onSignOut={() => void handleGoogleSheetsSignOut()}
-              />
-            )}
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
@@ -6076,7 +6123,7 @@ export default function App() {
                       </span>
                       <button
                         type="button"
-                        onClick={() => void handleGoogleSheetsSignOut()}
+                        onClick={requestGoogleSignOut}
                         title={language === "mm" ? "Google Sign Out လုပ်ရန်" : "Sign out of Google"}
                         className="opacity-70 hover:opacity-100 transition"
                       >
@@ -6485,7 +6532,7 @@ export default function App() {
                               </div>
                               <button
                                 type="button"
-                                onClick={() => void handleGoogleSheetsSignOut()}
+                                onClick={requestGoogleSignOut}
                                 className="inline-flex items-center gap-1 rounded-lg border border-current/20 px-2.5 py-1 text-[11px] font-semibold hover:bg-black/5 transition"
                               >
                                 <LogOut className="w-3 h-3" />
