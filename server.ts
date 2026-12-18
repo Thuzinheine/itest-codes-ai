@@ -24,8 +24,10 @@ import {
 import { ApiKeyPool, keyFingerprint, parseApiKeyList } from "./lib/api-keys.ts";
 import { AuthTokenError, verifyFirebaseIdToken } from "./lib/firebase-verify.ts";
 import {
+  LIVE_TEAM_LOGO_BASE,
   LIVESCORES_BASE,
   normalizeLiveScores,
+  normalizeLogoPath,
   toIsoDate,
   toUpstreamDate,
   type LiveScoresPayload,
@@ -1561,12 +1563,71 @@ export async function createApp(
   const LIVE_SCORES_STALE_MS = 10 * 60_000;
   const LIVE_SCORES_TIMEOUT_MS = 8_000;
   const liveScoresCache = new Map<string, { fetchedAt: number; payload: LiveScoresPayload }>();
+  /** Crest bytes, shared across warm invocations. Small PNGs, capped. */
+  const liveLogoCache = new Map<string, { fetchedAt: number; body: Buffer }>();
+  const LIVE_LOGO_TTL_MS = 7 * 24 * 60 * 60_000;
+  const LIVE_LOGO_CACHE_MAX = 400;
 
   // Status only. Reporting whether a server key exists tells a stranger
   // whether the deployment is worth attacking.
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, sharedStore: Boolean(resolveKvConfig()) });
   });
+
+  // Crest images.
+  //
+  // The page CSP deliberately has no image host other than this origin, so the
+  // browser never talks to the crest CDN: it asks here, and this route fetches
+  // and re-serves the PNG. `normalizeLogoPath` has already rejected anything
+  // that is not a plain `enet/1234.png`-shaped path, which is what keeps this
+  // from becoming an open proxy for arbitrary URLs.
+  //
+  // Deliberately *above* the auth guard: an `<img src>` cannot carry the
+  // Authorization header, so a guarded route would render every crest broken.
+  // What is served is public club artwork, never anything belonging to a user,
+  // and the path shape is whitelisted above.
+  app.get("/api/team-logo", liveScoresLimiter, asyncRoute(async (req, res) => {
+    const logoPath = normalizeLogoPath(String(req.query.path || ""));
+    if (!logoPath) {
+      res.status(400).json({ error: "Invalid logo path." });
+      return;
+    }
+
+    const cachedLogo = liveLogoCache.get(logoPath);
+    if (cachedLogo && Date.now() - cachedLogo.fetchedAt < LIVE_LOGO_TTL_MS) {
+      res.setHeader("Content-Type", "image/png");
+      res.setHeader("Cache-Control", "public, max-age=604800, immutable");
+      res.end(cachedLogo.body);
+      return;
+    }
+
+    try {
+      const upstream = await fetch(`${LIVE_TEAM_LOGO_BASE}/${logoPath}`, {
+        headers: { "user-agent": "FootballOddsMatcher/1.0" },
+        signal: AbortSignal.timeout(LIVE_SCORES_TIMEOUT_MS),
+      });
+      const contentType = String(upstream.headers.get("content-type") || "");
+      if (!upstream.ok || !contentType.startsWith("image/")) {
+        throw new Error(`upstream responded ${upstream.status} (${contentType || "no type"})`);
+      }
+      const body = Buffer.from(await upstream.arrayBuffer());
+      // A single function instance serves every visitor, so the map must not
+      // grow without bound. Oldest entries go first once the cap is reached.
+      if (liveLogoCache.size >= LIVE_LOGO_CACHE_MAX) {
+        const oldest = liveLogoCache.keys().next().value;
+        if (oldest) liveLogoCache.delete(oldest);
+      }
+      liveLogoCache.set(logoPath, { fetchedAt: Date.now(), body });
+      res.setHeader("Content-Type", contentType);
+      res.setHeader("Cache-Control", "public, max-age=604800, immutable");
+      res.end(body);
+    } catch (err: any) {
+      console.warn(`[team-logo] ${logoPath} failed: ${String(err?.message || err).slice(0, 120)}`);
+      // A missing crest is cosmetic: answer 404 so the client falls back to the
+      // initials badge instead of retrying a broken image on every render.
+      res.status(404).json({ error: "Logo unavailable." });
+    }
+  }));
 
   // Everything past this point is a signed-in API. The site itself is public,
   // so without this guard the AI routes are an open proxy for the deployment's

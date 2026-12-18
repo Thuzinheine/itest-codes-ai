@@ -11,6 +11,9 @@
  * tests pin the status classification and the UTC timestamp parsing down.
  */
 
+/** Upstream crest CDN. Only the path is ever exposed to the client. */
+export const LIVE_TEAM_LOGO_BASE = "https://lsm-static-prod.livescore.com/medium";
+
 /** Upstream base. No key, no auth: it is the public CDN the site itself calls. */
 export const LIVESCORES_BASE = "https://prod-cdn-public-api.livescore.com/v1/api/app/date/soccer";
 
@@ -44,6 +47,12 @@ export interface LiveTeam {
   short: string;
   /** Club colour as `#rrggbb`, for the strip beside the name. */
   color: string | null;
+  /**
+   * Upstream crest path, e.g. `enet/9823.png`. A path rather than a full URL:
+   * the browser asks this app's `/api/team-logo` for it so the page CSP stays
+   * closed and the CDN host never has to be trusted by the client.
+   */
+  logo: string | null;
   /** Current goals. Null before kick-off, when a real 0 would be a lie. */
   score: number | null;
 }
@@ -64,6 +73,7 @@ interface UpstreamTeam {
   Nm?: string;
   Abr?: string;
   Fc?: string;
+  Img?: string;
 }
 
 interface UpstreamEvent {
@@ -190,6 +200,21 @@ function toShortName(team: UpstreamTeam | undefined, fallback: string): string {
   return initials.toUpperCase() || "?";
 }
 
+/**
+ * Accept only a crest path from the feed's own CDN, never a full URL.
+ *
+ * The value is echoed back by the logo proxy, so a path containing `..`, a
+ * scheme or a host is rejected here rather than sanitised later. Shape is
+ * `enet/9823.png`, optionally with one sub-directory.
+ */
+export function normalizeLogoPath(value: string | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim().replace(/^\/+/, "");
+  if (!/^[a-z0-9][a-z0-9/_-]*\.png$/i.test(trimmed)) return null;
+  if (trimmed.includes("..") || trimmed.includes("//")) return null;
+  return trimmed.split("/").length <= 3 ? trimmed : null;
+}
+
 /** Goals as a number. A missing value stays null so "—" is distinguishable. */
 function toScore(value: string | number | undefined, status: MatchStatus): number | null {
   if (value === undefined || value === null || value === "") return null;
@@ -248,12 +273,14 @@ export function normalizeLiveScores(raw: unknown, date: string): LiveScoresPaylo
           name: homeName,
           short: toShortName(homeTeam, homeName),
           color: normalizeColor(homeTeam?.Fc),
+          logo: normalizeLogoPath(homeTeam?.Img),
           score: toScore(event.Tr1, status),
         },
         away: {
           name: awayName,
           short: toShortName(awayTeam, awayName),
           color: normalizeColor(awayTeam?.Fc),
+          logo: normalizeLogoPath(awayTeam?.Img),
           score: toScore(event.Tr2, status),
         },
       });

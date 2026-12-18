@@ -5,6 +5,7 @@ import {
   filterLiveMatches,
   normalizeColor,
   normalizeLiveScores,
+  normalizeLogoPath,
   parseMinute,
   parseUpstreamStamp,
   toUpstreamDate,
@@ -103,6 +104,29 @@ describe("normalizeColor", () => {
     assert.equal(normalizeColor("red"), null);
     assert.equal(normalizeColor("12345"), null);
     assert.equal(normalizeColor(undefined), null);
+  });
+});
+
+describe("normalizeLogoPath", () => {
+  it("keeps a plain crest path", () => {
+    assert.equal(normalizeLogoPath("enet/9823.png"), "enet/9823.png");
+    assert.equal(normalizeLogoPath("/enet/9823.png"), "enet/9823.png");
+  });
+
+  it("rejects traversal, hosts and schemes", () => {
+    // The value reaches a server-side fetch, so anything that is not a local
+    // path has to die here rather than be sanitised downstream.
+    assert.equal(normalizeLogoPath("../../etc/passwd"), null);
+    assert.equal(normalizeLogoPath("enet/../../secret.png"), null);
+    assert.equal(normalizeLogoPath("http://evil.example/x.png"), null);
+    assert.equal(normalizeLogoPath("//evil.example/x.png"), null);
+    assert.equal(normalizeLogoPath("enet//9823.png"), null);
+  });
+
+  it("rejects non-png and empty values", () => {
+    assert.equal(normalizeLogoPath("enet/9823.svg"), null);
+    assert.equal(normalizeLogoPath(""), null);
+    assert.equal(normalizeLogoPath(undefined), null);
   });
 });
 

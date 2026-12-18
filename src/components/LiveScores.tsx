@@ -107,6 +107,8 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   const [leagueId, setLeagueId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [liveOnly, setLiveOnly] = useState(false);
+  /** Crests that returned 404, so the initials badge is used instead. */
+  const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
   const requestId = useRef(0);
 
   const copy = useMemo(
@@ -256,7 +258,11 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   const statusPill = (match: LiveMatch) => {
     if (match.status === "live") {
       return (
-        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-600 tabular-nums">
+        <span
+          className={`inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-bold tabular-nums ${
+            isLight ? "text-emerald-700" : "text-emerald-400"
+          }`}
+        >
           <span className="relative flex h-1.5 w-1.5">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-70" />
             <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-500" />
@@ -266,35 +272,69 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
       );
     }
     if (match.status === "finished") {
-      return <span className={`text-[11px] font-semibold ${muted}`}>{copy.finished}</span>;
+      return <span className={`text-xs font-semibold ${muted}`}>{copy.finished}</span>;
     }
-    return <span className={`text-[11px] font-semibold tabular-nums ${muted}`}>{copy.scheduled}</span>;
+    return <span className={`text-xs font-semibold tabular-nums ${muted}`}>{copy.scheduled}</span>;
+  };
+
+  /**
+   * Club crest, with the colour strip as the fallback.
+   *
+   * The feed does not carry a crest for every club and the proxy can 404, so
+   * the image is allowed to fail silently: `failed` swaps in an initials badge
+   * that keeps the two rows aligned instead of collapsing the layout.
+   */
+  const crest = (team: LiveMatch["home"], dimmed: boolean) => {
+    const initials = team.short.slice(0, 3);
+    const bg = team.color || (isLight ? "#e2e8f0" : "#1e293b");
+    return (
+      <span
+        className={`relative flex h-6 w-6 shrink-0 items-center justify-center ${dimmed ? "opacity-55" : ""}`}
+        aria-hidden="true"
+      >
+        {team.logo && !failedLogos.has(team.logo) ? (
+          <img
+            src={`/api/team-logo?path=${encodeURIComponent(team.logo)}`}
+            alt=""
+            width={24}
+            height={24}
+            loading="lazy"
+            decoding="async"
+            onError={() => setFailedLogos((prev) => new Set(prev).add(team.logo!))}
+            className="h-6 w-6 object-contain"
+          />
+        ) : (
+          <span
+            className="flex h-6 w-6 items-center justify-center rounded-full text-[9px] font-bold leading-none text-white"
+            style={{ backgroundColor: bg }}
+          >
+            {initials}
+          </span>
+        )}
+      </span>
+    );
   };
 
   const teamRow = (team: LiveMatch["home"], score: number | null, dimmed: boolean) => (
     <div className={`flex items-center gap-2.5 ${dimmed ? "opacity-55" : ""}`}>
-      <span
-        aria-hidden="true"
-        className="h-6 w-1 shrink-0 rounded-full"
-        style={{ backgroundColor: team.color || (isLight ? "#cbd5e1" : "#334155") }}
-      />
-      <span className={`min-w-0 flex-1 truncate text-[15px] font-semibold ${strong}`}>{team.name}</span>
-      <span className={`w-6 shrink-0 text-right text-[15px] font-bold tabular-nums ${strong}`}>
+      {crest(team, dimmed)}
+      <span className={`min-w-0 flex-1 truncate text-sm font-semibold ${strong}`}>{team.name}</span>
+      <span className={`w-6 shrink-0 text-right text-sm font-bold tabular-nums ${strong}`}>
         {score === null ? "–" : score}
       </span>
     </div>
   );
 
   return (
-    <div className="space-y-5 animate-fadeIn">
+    <div className="space-y-6 animate-fadeIn">
       {/* Heading + refresh */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className={`flex items-center gap-2 text-lg font-bold md:text-base ${strong}`}>
+          <h2 className={`flex items-center gap-2 font-bold text-lg md:text-base ${strong}`}>
             <Radio className="h-5 w-5 text-emerald-500" />
             {copy.title}
             {liveCount > 0 && (
-              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-600">
+              <span className={`rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-bold ${isLight ? "text-emerald-700" : "text-emerald-400"}`}>
                 {liveCount} {copy.live}
               </span>
             )}
@@ -483,17 +523,17 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           {sections.map(({ league, matches: leagueMatches }) => (
             <section key={league.id} className={`overflow-hidden rounded-2xl border ${card}`}>
               <div
-                className={`flex items-center gap-2 border-b px-3.5 py-2.5 ${
+                className={`flex items-center gap-2 border-b px-4 py-2.5 ${
                   isLight ? "border-slate-200 bg-slate-50" : "border-slate-800 bg-slate-950/40"
                 }`}
               >
-                <span className="min-w-0 flex-1 truncate text-[13px] font-bold uppercase tracking-wide opacity-90">
+                <span className="min-w-0 flex-1 truncate text-xs font-bold uppercase tracking-wide opacity-90">
                   {league.name}
                 </span>
                 {league.country && (
-                  <span className={`shrink-0 text-[11px] font-medium ${muted}`}>{league.country}</span>
+                  <span className={`shrink-0 text-xs font-medium ${muted}`}>{league.country}</span>
                 )}
-                <span className={`shrink-0 text-[11px] font-semibold tabular-nums ${muted}`}>
+                <span className={`shrink-0 text-xs font-semibold tabular-nums ${muted}`}>
                   {league.count}
                 </span>
               </div>
@@ -510,14 +550,14 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
                     match.away.score !== null &&
                     match.away.score > match.home.score;
                   return (
-                    <li key={match.id} className="px-3.5 py-2.5">
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <li key={match.id} className="px-4 py-3">
+                      <div className="mb-2 flex items-center justify-between gap-2">
                         {statusPill(match)}
-                        <span className={`text-[11px] font-semibold tabular-nums ${muted}`}>
+                        <span className={`text-xs font-semibold tabular-nums ${muted}`}>
                           {kickoffTime(match.kickoff, language)}
                         </span>
                       </div>
-                      <div className="space-y-1.5">
+                      <div className="space-y-2">
                         {teamRow(match.home, match.home.score, awayWon)}
                         {teamRow(match.away, match.away.score, homeWon)}
                       </div>
@@ -527,7 +567,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
               </ul>
             </section>
           ))}
-          <p className={`text-center text-[11px] ${muted}`}>
+          <p className={`text-center text-xs ${muted}`}>
             {visible.length} {copy.count} · {describeDate(date, language)}
             {current ? ` · ${Math.max(0, Math.round((Date.now() - current.loadedAt) / 60000))} ${copy.updatedAgo}` : ""}
           </p>
