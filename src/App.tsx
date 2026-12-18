@@ -3647,7 +3647,7 @@ export default function App() {
   if (isCheckingAuth) {
     return (
       <div
-        className={`min-h-screen flex items-center justify-center p-6 ${
+        className={`min-h-dvh flex items-center justify-center p-6 ${
           isLight ? "bg-slate-50 text-slate-900" : "bg-slate-950 text-slate-100"
         }`}
       >
@@ -3672,7 +3672,7 @@ export default function App() {
   if (needsAuth && !googleAuthUser) {
     return (
       <div
-        className={`relative min-h-screen overflow-hidden flex flex-col transition-colors duration-200 ${
+        className={`relative min-h-dvh flex flex-col overflow-x-hidden transition-colors duration-200 ${
           isLight ? "bg-slate-50 text-slate-900" : "bg-slate-950 text-slate-100"
         }`}
       >
@@ -3688,8 +3688,9 @@ export default function App() {
         <svg
           aria-hidden="true"
           viewBox="0 0 1440 900"
+          preserveAspectRatio="xMinYMid slice"
           fill="none"
-          className={`pointer-events-none absolute inset-0 h-full w-full object-cover ${
+          className={`pointer-events-none absolute inset-0 h-full w-full ${
             isLight ? "text-slate-900/[0.04]" : "text-emerald-400/[0.06]"
           }`}
         >
@@ -3699,11 +3700,12 @@ export default function App() {
           <rect x="60" y="180" width="520" height="540" rx="28" stroke="currentColor" strokeWidth="1.2" />
         </svg>
 
-        {/* Minimal single-row utility bar */}
-        <header className="relative z-10 w-full max-w-6xl mx-auto px-6 sm:px-10 pt-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
+        {/* Minimal single-row utility bar. The title hides on the narrowest
+            phones so the logo and the two controls never fight for space. */}
+        <header className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-10 pt-[max(1.25rem,env(safe-area-inset-top))] pb-2 flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
             <BrandLogo size={38} className="shrink-0 drop-shadow-sm" />
-            <span className={`text-sm font-bold tracking-tight whitespace-nowrap ${isLight ? "text-slate-900" : "text-white"}`}>
+            <span className={`hidden truncate text-sm font-bold tracking-tight min-[380px]:block sm:text-sm ${isLight ? "text-slate-900" : "text-white"}`}>
               {t("appName")}
             </span>
           </div>
@@ -3735,23 +3737,27 @@ export default function App() {
           </div>
         </header>
 
-        {/* Centered editorial stage */}
-        <main className="relative z-10 flex-1 flex items-center justify-center px-6 sm:px-10 py-10">
-          <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 items-center gap-10 lg:gap-16">
-            <div className="lg:col-span-7 space-y-5 text-center lg:text-left">
-              <div className="flex justify-center lg:justify-start">
-                <BrandLogo size={64} className="shadow-xl shadow-emerald-950/35" />
+        {/* Centered editorial stage.
+            Phone portrait: stacked, centred, tighter rhythm so the headline,
+            the tagline and the card read as one block. From `sm` up the hero
+            is centred across the full width; at `lg` it becomes two columns. */}
+        <main className="relative z-10 flex-1 flex items-center justify-center px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-4 sm:px-8 sm:py-8 lg:px-10 lg:py-12">
+          <div className="w-full max-w-5xl grid grid-cols-1 md:grid-cols-12 items-center gap-5 sm:gap-8 md:gap-8 lg:gap-16">
+            <div className="md:col-span-7 space-y-2.5 text-center sm:space-y-4 md:text-left">
+              <div className="hidden sm:flex justify-center md:justify-start">
+                <BrandLogo size={56} className="shadow-xl shadow-emerald-950/35 lg:hidden" />
+                <BrandLogo size={64} className="hidden shadow-xl shadow-emerald-950/35 lg:block" />
               </div>
-              <div className="space-y-3">
+              <div className="space-y-2 sm:space-y-3">
                 <h1
-                  className={`text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight leading-[1.18] [text-wrap:balance] ${
+                  className={`text-[22px] leading-[1.25] font-bold tracking-tight [text-wrap:balance] min-[400px]:text-2xl sm:text-4xl lg:text-5xl ${
                     isLight ? "text-slate-900" : "text-white"
                   }`}
                 >
                   {t("appName")}
                 </h1>
                 <p
-                  className={`text-base sm:text-lg leading-relaxed max-w-xl mx-auto lg:mx-0 ${
+                  className={`mx-auto max-w-xl text-[13px] leading-relaxed sm:text-base lg:text-lg ${
                     isLight ? "text-slate-600" : "text-slate-400"
                   }`}
                 >
@@ -3760,7 +3766,7 @@ export default function App() {
               </div>
 
               <div
-                className={`flex flex-wrap items-center justify-center lg:justify-start gap-2.5 text-xs font-medium ${
+                className={`flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] font-medium sm:text-xs md:justify-start ${
                   isLight ? "text-slate-500" : "text-slate-400"
                 }`}
               >
@@ -3772,16 +3778,16 @@ export default function App() {
               </div>
             </div>
 
-            <div className="lg:col-span-5">
+            <div className="md:col-span-5">
               <div
-                className={`w-full max-w-md mx-auto rounded-3xl border p-7 sm:p-9 shadow-2xl space-y-6 backdrop-blur-sm ${
+                className={`w-full max-w-md mx-auto rounded-2xl sm:rounded-3xl border p-5 sm:p-7 lg:p-9 shadow-2xl space-y-5 sm:space-y-6 backdrop-blur-sm ${
                   isLight
                     ? "bg-white/95 border-slate-200 shadow-slate-200/70"
                     : "bg-slate-900/90 border-slate-800 shadow-black/50"
                 }`}
               >
                 <div className="space-y-1.5">
-                  <h2 className={`text-2xl font-bold tracking-tight ${isLight ? "text-slate-900" : "text-white"}`}>
+                  <h2 className={`text-xl sm:text-2xl font-bold tracking-tight ${isLight ? "text-slate-900" : "text-white"}`}>
                     {language === "mm" ? "အကောင့်ဝင်ရောက်ရန်" : "Sign in"}
                   </h2>
                   <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
