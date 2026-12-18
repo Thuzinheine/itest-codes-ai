@@ -3766,14 +3766,14 @@ export default function App() {
               </div>
               <div className="space-y-2 sm:space-y-3">
                 <h1
-                  className={`text-[22px] leading-[1.25] font-bold tracking-tight [text-wrap:balance] min-[400px]:text-2xl sm:text-4xl lg:text-5xl ${
+                  className={`text-[26px] leading-[1.22] font-bold tracking-tight [text-wrap:balance] min-[400px]:text-[28px] sm:text-4xl lg:text-5xl ${
                     isLight ? "text-slate-900" : "text-white"
                   }`}
                 >
                   {t("appName")}
                 </h1>
                 <p
-                  className={`mx-auto max-w-xl text-[13px] leading-relaxed sm:text-base lg:text-lg ${
+                  className={`mx-auto max-w-xl text-[15px] leading-relaxed sm:text-lg lg:text-xl ${
                     isLight ? "text-slate-600" : "text-slate-400"
                   }`}
                 >
@@ -3782,7 +3782,7 @@ export default function App() {
               </div>
 
               <div
-                className={`flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] font-medium sm:text-xs md:justify-start ${
+                className={`flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs font-medium sm:text-sm md:justify-start ${
                   isLight ? "text-slate-500" : "text-slate-400"
                 }`}
               >

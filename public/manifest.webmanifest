@@ -1,7 +1,7 @@
 {
   "id": "/",
   "name": "Football Odds Matcher - ဘော်လုံးပွဲ ကြေးတိုက်စနစ်",
-  "short_name": "ဘော်လုံးပွဲ",
+  "short_name": "Football Odds Matcher",
   "description": "Local ကြေးစာရွက်နှင့် Online Website ကြေးများကို AI ဖြင့် တိုက်စစ်ပြီး ကြေးဟနေမှုများကို ရှာဖွေပေးသောစနစ်။",
   "lang": "my",
   "start_url": "./",
