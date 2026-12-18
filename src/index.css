@@ -90,6 +90,19 @@ body {
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  /* Paint the shell colour on the page itself. Without this, iOS shows the
+     default white behind the notch/status bar and on overscroll before React
+     mounts its own background. `--app-bg` is set from the active theme. */
+  background-color: var(--app-bg, #0b1320);
+}
+
+/* iOS standalone (Add to Home Screen) has no browser bar, so the app owns the
+   full screen. These let the dark shell run edge to edge under the status bar
+   and the home indicator instead of leaving white strips. */
+@supports (padding: env(safe-area-inset-top)) {
+  body {
+    padding: 0;
+  }
 }
 
 /* Digital readouts (clock, odds, keyboard shortcuts).

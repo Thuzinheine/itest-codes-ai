@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32x32.png" />
     <link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16x16.png" />
@@ -10,9 +10,13 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#0B1320" />
+    <meta name="color-scheme" content="dark light" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <!-- black-translucent lets the app paint under the notch/home indicator
+         instead of iOS drawing an opaque white strip above the page. The
+         status bar text turns white, which suits the dark app chrome. -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="ဘော်လုံးပွဲ" />
     <title>Football Odds Matcher - ဘော်လုံးပွဲ ကြေးတိုက်စနစ်</title>
     <meta name="description" content="Local ကြေးစာရွက်နှင့် Online Website ကြေးများကို AI ဖြင့် တိုက်စစ်ပြီး ကြေးဟနေမှုများကို ရှာဖွေပေးသောစနစ်။" />

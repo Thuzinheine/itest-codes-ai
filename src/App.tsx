@@ -3420,6 +3420,22 @@ export default function App() {
   const isLight = theme === "light";
 
   /**
+   * Paint the browser chrome to match the app.
+   *
+   * iOS colours the status bar from the page background and the `theme-color`
+   * meta tag, and until now both were left at their defaults: a white strip
+   * above a near-black app. Setting `--app-bg` also covers the brief window
+   * before React mounts and any overscroll/rubber-band area.
+   */
+  useEffect(() => {
+    const shell = isLight ? "#f8fafc" : "#0b1320";
+    document.documentElement.style.setProperty("--app-bg", shell);
+    document.documentElement.style.colorScheme = isLight ? "light" : "dark";
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", shell);
+  }, [isLight]);
+
+  /**
    * Everything the top-bar search can find: pages, teams, scanned rows and
    * saved history, flattened into one list so the search component only has to
    * filter it. `t` is deliberately not a dependency (it is rebuilt every
@@ -3833,7 +3849,7 @@ export default function App() {
 
   return (
     <div
-      className={`h-screen overflow-hidden flex flex-col md:flex-row font-sans text-base transition-colors duration-200 ${
+      className={`h-screen overflow-hidden flex flex-col md:flex-row font-sans text-base transition-colors duration-200 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:pt-0 md:pb-0 ${
         isLight
           ? "bg-slate-50 text-slate-900"
           : "bg-slate-950 text-slate-100 selection:bg-emerald-500 selection:text-slate-950"
