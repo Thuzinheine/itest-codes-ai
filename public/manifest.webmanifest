@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "Football Odds Matcher - ဘော်လုံးပွဲ ကြေးတိုက်စနစ်",
+  "short_name": "ဘော်လုံးပွဲ",
+  "description": "Local ကြေးစာရွက်နှင့် Online Website ကြေးများကို AI ဖြင့် တိုက်စစ်ပြီး ကြေးဟနေမှုများကို ရှာဖွေပေးသောစနစ်။",
+  "lang": "my",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0B1320",
+  "theme_color": "#0B1320",
+  "categories": ["sports", "utilities"],
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

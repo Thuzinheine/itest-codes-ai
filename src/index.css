@@ -176,6 +176,36 @@ strong {
   animation: fadeIn 0.25s ease-out;
 }
 
+/* Confirmation dialog: a short fade for the scrim and a subtle settle for the
+ * panel. Kept below 200ms so closing and confirming feel immediate. */
+@keyframes confirm-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes confirm-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.confirm-dialog-backdrop {
+  animation: confirm-backdrop-in 0.16s ease-out;
+}
+
+.confirm-dialog-panel {
+  animation: confirm-panel-in 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 /* The view switch uses the same fade, but quicker: it runs on every
  * toggle, so it should feel like a redraw, not an entrance. */
 .fade-swap {
@@ -226,6 +256,10 @@ strong {
     transition-duration: 1ms;
   }
   .animate-fadeIn {
+    animation: none !important;
+  }
+  .confirm-dialog-backdrop,
+  .confirm-dialog-panel {
     animation: none !important;
   }
 }

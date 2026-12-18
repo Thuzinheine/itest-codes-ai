@@ -40,17 +40,21 @@ import {
   LogOut,
   FileSpreadsheet
 } from "lucide-react";
-import type { User } from "firebase/auth";
 import { Sidebar, type AppTab } from "./components/Sidebar";
 import { GlobalSearch, type SearchHit } from "./components/GlobalSearch";
 import { GoogleSignInButton } from "./components/GoogleSignInButton";
 import { BrandLogo } from "./components/BrandLogo";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { MobileAccountMenu } from "./components/MobileAccountMenu";
 import {
   clearGoogleSheetsAccessToken,
   getGoogleSheetsAccessToken,
+  getGoogleSheetsTokenExpiresAt,
+  getStoredGoogleProfile,
   initGoogleSheetsAuth,
   signInWithGoogleSheets,
   signOutGoogleSheets,
+  type GoogleAccountProfile,
 } from "./lib/googleSheetsAuth";
 import {
   createTeamRegistrySpreadsheet,
@@ -58,33 +62,6 @@ import {
   GoogleAuthExpiredError,
   saveTeamNamesViaGoogleSheetsApi,
 } from "./lib/googleSheetsClient";
-
-function LoginUserAvatar({
-  photoURL,
-  name,
-  initial,
-}: {
-  photoURL?: string | null;
-  name: string;
-  initial: string;
-}) {
-  const [failed, setFailed] = useState(false);
-  return (
-    <div className="h-10 w-10 rounded-full overflow-hidden border border-emerald-500/40 bg-emerald-500/15 flex items-center justify-center text-sm font-bold text-emerald-500 shrink-0">
-      {photoURL && !failed ? (
-        <img
-          src={photoURL}
-          alt={name}
-          referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
-          className="h-full w-full object-cover"
-        />
-      ) : (
-        <span>{initial}</span>
-      )}
-    </div>
-  );
-}
 
 interface OddsDetail {
   handicap: string;
@@ -1106,8 +1083,19 @@ const TRANSLATIONS: { [k: string]: { mm: string; en: string } } = {
   noChange: { mm: "မပြောင်းလဲပါ", en: "No changes" },
 };
 
+interface ConfirmRequest {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  cancelLabel: string;
+  tone?: "danger" | "primary";
+  icon?: React.ReactNode;
+  onConfirm: () => void;
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>("dashboard");
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
   const [scanSubTab, setScanSubTab] = useState<"local" | "online">("local");
   const [isEditMode, setIsEditMode] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -1292,9 +1280,18 @@ export default function App() {
   const [teamSaveFocused, setTeamSaveFocused] = useState(false);
   const teamSaveFocusedRef = useRef(false);
   const [teamSheetSaveChannel, setTeamSheetSaveChannel] = useState<"google" | "apps_script">("google");
-  const [googleAuthUser, setGoogleAuthUser] = useState<User | null>(null);
+  // Restore the account synchronously from the persisted Google session so a
+  // refresh never flashes the login screen on mobile. The profile survives
+  // token expiry; only a missing token requires reconnecting Sheets.
+  const [googleAuthUser, setGoogleAuthUser] = useState<GoogleAccountProfile | null>(() => {
+    const storedProfile = getStoredGoogleProfile();
+    if (storedProfile) return storedProfile;
+    return getGoogleSheetsAccessToken() ? { displayName: null, email: null, photoURL: null } : null;
+  });
   const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(() => getGoogleSheetsAccessToken());
-  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [isCheckingAuth, setIsCheckingAuth] = useState(
+    () => !getStoredGoogleProfile() && !getGoogleSheetsAccessToken()
+  );
   const [needsAuth, setNeedsAuth] = useState(() => !getGoogleSheetsAccessToken());
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
@@ -1326,6 +1323,27 @@ export default function App() {
       unsubscribe();
     };
   }, []);
+  // The Google access token outlives a refresh (persisted in googleSheetsAuth),
+  // but still expires after about an hour. Clear it when that happens: the
+  // signed-in user stays inside the app, and only the Google Sheets save
+  // panel asks them to reconnect. The account stays signed in until the user
+  // explicitly signs out.
+  useEffect(() => {
+    if (!googleAccessToken) return;
+    const expiresAt = getGoogleSheetsTokenExpiresAt();
+    if (!expiresAt) {
+      clearGoogleSheetsAccessToken();
+      setGoogleAccessToken(null);
+      setNeedsAuth(true);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      clearGoogleSheetsAccessToken();
+      setGoogleAccessToken(null);
+      setNeedsAuth(true);
+    }, Math.max(0, expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [googleAccessToken]);
   // An unlock issued earlier keeps approved saves working from this browser.
   useEffect(() => {
     try {
@@ -2698,13 +2716,12 @@ export default function App() {
     };
   }, []);
 
-  const generateTeamSuggestions = async (providerOverride?: "gemini" | "openrouter") => {
+  const runGenerateTeamSuggestions = async (providerOverride?: "gemini" | "openrouter") => {
     const league = teamListLeague.trim();
     if (!league) {
       setTeamGenerationError(language === "mm" ? "လိဂ်အမည်ကို အရင်ဖြည့်ပါ။" : "Enter a league name first.");
       return;
     }
-    if (teamSuggestions.length > 0 && !window.confirm(language === "mm" ? "လက်ရှိ စာရင်းကို AI အကြံပြုစာရင်းအသစ်ဖြင့် အစားထိုးမလား။" : "Replace the current draft with a new AI list?")) return;
     // Honor the user's explicit OpenRouter selection (and custom OpenRouter key)
     // in Settings; only auto-switch to server OpenRouter when the user has not
     // provided their own Gemini key.
@@ -2774,6 +2791,32 @@ export default function App() {
     }
   };
 
+  const generateTeamSuggestions = async (providerOverride?: "gemini" | "openrouter") => {
+    const league = teamListLeague.trim();
+    if (!league) {
+      setTeamGenerationError(language === "mm" ? "လိဂ်အမည်ကို အရင်ဖြည့်ပါ။" : "Enter a league name first.");
+      return;
+    }
+    if (teamSuggestions.length > 0) {
+      setConfirmRequest({
+        title: language === "mm" ? "အသင်းစာရင်း အစားထိုးမည်လား?" : "Replace the team list?",
+        description:
+          language === "mm"
+            ? `လက်ရှိ ရေးထားသော အသင်း ${teamSuggestions.length} သင်း၏ စာရင်းကို AI အကြံပြုစာရင်းအသစ်ဖြင့် အစားထိုးမည်ဖြစ်သည်။`
+            : `The current draft of ${teamSuggestions.length} team${teamSuggestions.length === 1 ? "" : "s"} will be replaced with a new AI-generated list.`,
+        confirmLabel: language === "mm" ? "အစားထိုးမည်" : "Replace list",
+        cancelLabel: language === "mm" ? "မလုပ်တော့ပါ" : "Cancel",
+        tone: "primary",
+        icon: <Sparkles className="h-5 w-5" />,
+        onConfirm: () => {
+          void runGenerateTeamSuggestions(providerOverride);
+        },
+      });
+      return;
+    }
+    await runGenerateTeamSuggestions(providerOverride);
+  };
+
   const changeTeamSaveMode = (mode: "auto" | "key" | "open") => {
     setTeamSaveMode(mode);
     setTeamSaveError(null);
@@ -2828,8 +2871,9 @@ export default function App() {
   };
 
   const handleCreateGoogleSheet = async () => {
-    const token = googleAccessToken || getGoogleSheetsAccessToken();
+    const token = getGoogleSheetsAccessToken();
     if (!token) {
+      setGoogleAccessToken(null);
       setNeedsAuth(true);
       setAuthNotice(language === "mm" ? "အရင်ဆုံး Google ဖြင့် Sign in ဝင်ပါ။" : "Please sign in with Google first.");
       return;
@@ -2895,8 +2939,9 @@ export default function App() {
     });
 
     if (teamSheetSaveChannel === "google") {
-      const token = googleAccessToken || getGoogleSheetsAccessToken();
+      const token = getGoogleSheetsAccessToken();
       if (!token) {
+        setGoogleAccessToken(null);
         setNeedsAuth(true);
         setAuthNotice(
           language === "mm"
@@ -3089,26 +3134,29 @@ export default function App() {
   };
 
   const clearScannedData = () => {
-    if (
-      !window.confirm(
+    setConfirmRequest({
+      title: language === "mm" ? "Scan ရလဒ်များ ဖျက်မည်လား?" : "Delete scan results?",
+      description:
         language === "mm"
-          ? "Scan ရလဒ်နှင့် တင်ထားသော ပုံများ အားလုံးကို ဖျက်မည်လား? ပြန်ယူ၍ မရပါ။"
-          : "Clear all scanned rows and uploaded images? This cannot be undone."
-      )
-    ) {
-      return;
-    }
-    setLocalScanned([]);
-    setOnlineScanned([]);
-    setLocalImages([]);
-    setOnlineImages([]);
-    setRefImageIdx(0);
-    setLocalText("");
-    setOnlineText("");
-    safeRemoveLocalStorage("odds_local_scanned");
-    safeRemoveLocalStorage("odds_online_scanned");
-    safeRemoveLocalStorage("odds_local_text");
-    safeRemoveLocalStorage("odds_online_text");
+          ? "Scan ရလဒ်နှင့် တင်ထားသော ပုံများ အားလုံးကို ဖျက်မည်ဖြစ်ပြီး ပြန်လည်ရယူနိုင်မည် မဟုတ်ပါ။"
+          : "All scanned rows and uploaded images will be deleted. This cannot be undone.",
+      confirmLabel: language === "mm" ? "အားလုံးဖျက်မည်" : "Delete all",
+      cancelLabel: language === "mm" ? "မဖျက်တော့ပါ" : "Cancel",
+      tone: "danger",
+      onConfirm: () => {
+        setLocalScanned([]);
+        setOnlineScanned([]);
+        setLocalImages([]);
+        setOnlineImages([]);
+        setRefImageIdx(0);
+        setLocalText("");
+        setOnlineText("");
+        safeRemoveLocalStorage("odds_local_scanned");
+        safeRemoveLocalStorage("odds_online_scanned");
+        safeRemoveLocalStorage("odds_local_text");
+        safeRemoveLocalStorage("odds_online_text");
+      },
+    });
   };
 
   const handleExportScanCsv = () => {
@@ -3310,17 +3358,20 @@ export default function App() {
   };
 
   const clearHistory = () => {
-    if (
-      !window.confirm(
+    setConfirmRequest({
+      title: language === "mm" ? "မှတ်တမ်းအားလုံး ဖျက်မည်လား?" : "Delete all history?",
+      description:
         language === "mm"
-          ? "သိမ်းထားသော မှတ်တမ်းအားလုံးကို ဖျက်မည်လား? ပြန်ယူ၍ မရပါ။"
-          : "Delete every saved history record? This cannot be undone."
-      )
-    ) {
-      return;
-    }
-    setHistory([]);
-    safeRemoveLocalStorage("odds_saved_history_tables_v3");
+          ? "သိမ်းထားသော မှတ်တမ်းအားလုံးကို ဖျက်မည်ဖြစ်ပြီး ပြန်လည်ရယူနိုင်မည် မဟုတ်ပါ။"
+          : "Every saved history record will be deleted. This cannot be undone.",
+      confirmLabel: language === "mm" ? "မှတ်တမ်းအားလုံးဖျက်မည်" : "Delete all",
+      cancelLabel: language === "mm" ? "မဖျက်တော့ပါ" : "Cancel",
+      tone: "danger",
+      onConfirm: () => {
+        setHistory([]);
+        safeRemoveLocalStorage("odds_saved_history_tables_v3");
+      },
+    });
   };
 
   const handleCopyComparisonSummary = async () => {
@@ -3598,17 +3649,10 @@ export default function App() {
     );
   }
 
-  if (needsAuth) {
-    const authUserName =
-      googleAuthUser?.displayName?.trim() ||
-      googleAuthUser?.email?.split("@")[0] ||
-      "";
-    const authUserInitial = (
-      authUserName[0] ||
-      googleAuthUser?.email?.[0] ||
-      "G"
-    ).toUpperCase();
-
+  // Only unauthenticated visitors see the full sign-in screen. A signed-in
+  // user whose Google Sheets token expired keeps using the app; the Sheets
+  // save panel asks them to reconnect the scope there.
+  if (needsAuth && !googleAuthUser) {
     return (
       <div
         className={`relative min-h-screen overflow-hidden flex flex-col transition-colors duration-200 ${
@@ -3719,30 +3763,6 @@ export default function App() {
                     : "bg-slate-900/90 border-slate-800 shadow-black/50"
                 }`}
               >
-                {googleAuthUser && (
-                  <div
-                    className={`flex items-center gap-3 pb-5 border-b ${
-                      isLight ? "border-slate-200/80" : "border-slate-800"
-                    }`}
-                  >
-                    <LoginUserAvatar
-                      photoURL={googleAuthUser.photoURL}
-                      name={authUserName}
-                      initial={authUserInitial}
-                    />
-                    <div className="min-w-0">
-                      <p className={`text-sm font-bold truncate ${isLight ? "text-slate-900" : "text-white"}`}>
-                        {authUserName}
-                      </p>
-                      {googleAuthUser.email && (
-                        <p className={`text-xs truncate ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-                          {googleAuthUser.email}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                )}
-
                 <div className="space-y-1.5">
                   <h2 className={`text-2xl font-bold tracking-tight ${isLight ? "text-slate-900" : "text-white"}`}>
                     {language === "mm" ? "အကောင့်ဝင်ရောက်ရန်" : "Sign in"}
@@ -3849,26 +3869,12 @@ export default function App() {
               className="hidden w-64 md:block xl:w-80"
             />
             {googleAuthUser && (
-              <div
-                className={`inline-flex md:hidden items-center gap-2 rounded-btn border px-2.5 h-btn text-xs shrink-0 ${
-                  isLight
-                    ? "border-slate-200 bg-white text-slate-700"
-                    : "border-slate-800 bg-slate-900 text-slate-200"
-                }`}
-              >
-                <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
-                <span className="max-w-[110px] sm:max-w-[160px] truncate font-medium">
-                  {googleAuthUser.email || googleAuthUser.displayName || "Google"}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleGoogleSheetsSignOut()}
-                  title={language === "mm" ? "Google Sign Out လုပ်ရန်" : "Sign out of Google"}
-                  className="opacity-70 hover:opacity-100 transition"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
-              </div>
+              <MobileAccountMenu
+                user={googleAuthUser}
+                isLight={isLight}
+                language={language}
+                onSignOut={() => void handleGoogleSheetsSignOut()}
+              />
             )}
             <button
               type="button"
@@ -3920,6 +3926,22 @@ export default function App() {
               ✓ {toastMsg}
             </div>
           )}
+          <ConfirmDialog
+            open={confirmRequest !== null}
+            isLight={isLight}
+            title={confirmRequest?.title ?? ""}
+            description={confirmRequest?.description ?? ""}
+            confirmLabel={confirmRequest?.confirmLabel ?? ""}
+            cancelLabel={confirmRequest?.cancelLabel ?? ""}
+            tone={confirmRequest?.tone}
+            icon={confirmRequest?.icon}
+            onConfirm={() => {
+              const request = confirmRequest;
+              setConfirmRequest(null);
+              request?.onConfirm();
+            }}
+            onCancel={() => setConfirmRequest(null)}
+          />
           {error && (
             <div
               className={`rounded-2xl p-4 text-sm flex items-center justify-between gap-3 border ${
