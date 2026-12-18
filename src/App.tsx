@@ -936,7 +936,7 @@ function DraftAliasAdder(props: {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className={`inline-flex items-center gap-0.5 rounded-full border border-dashed px-2 py-0.5 text-[11px] font-medium transition ${
+        className={`inline-flex min-h-11 md:min-h-0 items-center gap-0.5 rounded-full border border-dashed px-2.5 py-1 md:px-2 md:py-0.5 text-[11px] font-medium transition ${
           props.isLight
             ? "border-slate-300 text-slate-500 hover:border-amber-400 hover:text-amber-700"
             : "border-slate-700 text-slate-400 hover:border-amber-500/60 hover:text-amber-300"
@@ -966,7 +966,7 @@ function DraftAliasAdder(props: {
         maxLength={120}
         placeholder={props.language === "mm" ? "မန်ယူ" : "Man Utd"}
         aria-label={props.language === "mm" ? "အခြားအမည် ထည့်ရန်" : "Add another name"}
-        className={`w-28 rounded-full px-2 py-0.5 text-xs border outline-none focus:ring-1 focus:ring-emerald-400 ${
+        className={`w-32 md:w-28 min-h-11 md:min-h-0 rounded-full px-2.5 py-1 md:px-2 md:py-0.5 text-xs border outline-none focus:ring-1 focus:ring-emerald-400 ${
           props.isLight
             ? "bg-white border-slate-300 text-slate-900 placeholder:text-slate-400"
             : "bg-slate-950 border-slate-700 text-slate-100 placeholder:text-slate-600"
@@ -976,7 +976,7 @@ function DraftAliasAdder(props: {
         type="button"
         onClick={commit}
         aria-label={props.language === "mm" ? "အမည် ထည့်မည်" : "Add name"}
-        className={props.isLight ? "text-emerald-600 hover:text-emerald-700" : "text-emerald-400 hover:text-emerald-300"}
+        className={`inline-flex h-11 w-11 md:h-auto md:w-auto items-center justify-center ${props.isLight ? "text-emerald-600 hover:text-emerald-700" : "text-emerald-400 hover:text-emerald-300"}`}
       >
         <Check className="w-3.5 h-3.5" />
       </button>
@@ -984,7 +984,7 @@ function DraftAliasAdder(props: {
         type="button"
         onClick={() => { setDraft(""); setOpen(false); }}
         aria-label={props.language === "mm" ? "မထည့်တော့ပါ" : "Cancel"}
-        className={props.isLight ? "text-slate-400 hover:text-slate-600" : "text-slate-500 hover:text-slate-300"}
+        className={`inline-flex h-11 w-11 md:h-auto md:w-auto items-center justify-center ${props.isLight ? "text-slate-400 hover:text-slate-600" : "text-slate-500 hover:text-slate-300"}`}
       >
         <X className="w-3.5 h-3.5" />
       </button>
@@ -3289,7 +3289,7 @@ export default function App() {
   /** Shared look for the square 40px icon buttons in the top bar. The display
    *  utility is set per button: mixing `hidden` with a base `inline-flex` here
    *  would let the base class win and leak the desktop toggle onto mobile. */
-  const headerIconButton = `items-center justify-center h-btn w-btn rounded-btn border transition shrink-0 ${
+  const headerIconButton = `items-center justify-center h-11 w-11 md:h-btn md:w-btn rounded-btn border transition shrink-0 ${
     isLight
       ? "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
       : "border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800"
@@ -3392,8 +3392,8 @@ export default function App() {
           )}
         </header>
 
-        {/* Content Body: the scan tab spans the full width so the odds table
-            fits without a horizontal scrollbar (only the table scrolls). */}
+        {/* Content Body: the scan tab spans the full width on desktop so the
+            odds table fits; below md the sheet renders as stacked cards. */}
         <main
           className={`flex-1 min-w-0 p-shell md:p-shell-lg w-full mx-auto space-y-8 ${
             activeTab === "scan" ? "max-w-none" : "max-w-7xl"
@@ -3436,7 +3436,7 @@ export default function App() {
               </div>
               <button
                 onClick={() => setError(null)}
-                className="p-1 rounded hover:bg-red-500/10"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-lg hover:bg-red-500/10 md:h-auto md:w-auto md:p-1"
                 aria-label="Dismiss error"
               >
                 <X className="w-4 h-4" />
@@ -3447,11 +3447,11 @@ export default function App() {
           {/* TAB 1: DASHBOARD */}
           {activeTab === "dashboard" && (
             <div className="space-y-8 animate-fadeIn">
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-stretch">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-6 items-stretch">
                 {/* Local Upload */}
                 <div
                   onPaste={(e) => handleImagePaste(e, "local")}
-                  className={`border rounded-3xl p-7 shadow-xl relative overflow-hidden transition-all duration-300 hover:shadow-2xl hover:border-emerald-500/60 flex flex-col ${
+                  className={`border rounded-3xl p-4 sm:p-7 shadow-xl relative overflow-hidden transition-all duration-300 hover:shadow-2xl hover:border-emerald-500/60 flex flex-col ${
                     isLight
                       ? "bg-white border-emerald-500/30"
                       : "bg-gradient-to-b from-slate-900/90 to-slate-950/90 border-emerald-500/40"
@@ -3466,7 +3466,7 @@ export default function App() {
                       <FileText className="w-6 h-6" />
                     </div>
                     <div className="min-w-0">
-                      <h3 className={`font-bold text-base ${isLight ? "text-slate-900" : "text-slate-100"}`}>
+                      <h3 className={`font-bold text-lg md:text-base ${isLight ? "text-slate-900" : "text-slate-100"}`}>
                         {t("localTitle")}
                       </h3>
                       <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
@@ -3481,7 +3481,7 @@ export default function App() {
                   </div>
 
                   <div
-                    className={`border-2 border-dashed rounded-xl p-6 text-center transition cursor-pointer relative ${
+                    className={`border-2 border-dashed rounded-xl p-4 sm:p-6 text-center transition cursor-pointer relative ${
                       isLight
                         ? "border-slate-300 hover:border-emerald-500 bg-slate-50"
                         : "border-slate-700 hover:border-emerald-500/50 bg-slate-950/40"
@@ -3504,7 +3504,7 @@ export default function App() {
                             className="max-h-40 mx-auto rounded object-contain border border-slate-700"
                           />
                         ) : (
-                          <div className="grid grid-cols-3 gap-2 pointer-events-auto">
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pointer-events-auto">
                             {localImages.map((src, idx) => (
                               <div key={idx} className="relative group rounded-lg overflow-hidden border border-slate-700 bg-slate-950">
                                 <img src={src} alt={`Local ${idx + 1}`} className="h-24 w-full object-cover" />
@@ -3517,7 +3517,7 @@ export default function App() {
                                     e.stopPropagation();
                                     setLocalImages((prev) => prev.filter((_, i) => i !== idx));
                                   }}
-                                  className="absolute top-1 right-1 p-1 rounded bg-red-600/90 text-white hover:bg-red-500"
+                                  className="absolute top-1 right-1 inline-flex h-9 w-9 items-center justify-center rounded bg-red-600/90 text-white hover:bg-red-500 md:h-auto md:w-auto md:p-1"
                                   title={language === "mm" ? "ဖယ်ရှားရန်" : "Remove"}
                                 >
                                   <X className="w-3 h-3" />
@@ -3539,7 +3539,7 @@ export default function App() {
                                 e.stopPropagation();
                                 localMoreInputRef.current?.click();
                               }}
-                              className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                              className={`inline-flex min-h-11 min-w-11 md:min-h-0 md:min-w-0 items-center justify-center px-3 py-1.5 md:px-2.5 md:py-1 rounded-lg text-xs font-semibold ${
                                 isLight
                                   ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
                                   : "bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30"
@@ -3554,7 +3554,7 @@ export default function App() {
                               e.stopPropagation();
                               setLocalImages([]);
                             }}
-                            className="px-2.5 py-1 rounded-lg text-xs bg-red-500/15 text-red-400 hover:bg-red-500/25"
+                            className="inline-flex min-h-11 min-w-11 md:min-h-0 md:min-w-0 items-center justify-center px-3 py-1.5 md:px-2.5 md:py-1 rounded-lg text-xs bg-red-500/15 text-red-400 hover:bg-red-500/25"
                           >
                             {localImages.length > 1
                               ? language === "mm" ? "အားလုံးဖယ်" : "Clear all"
@@ -3599,7 +3599,7 @@ export default function App() {
                     <button
                       onClick={handleScanLocal}
                       disabled={loadingLocal || loadingBoth}
-                      className={`w-full h-10 px-4 rounded-xl font-bold text-sm leading-none transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-md relative overflow-hidden ${
+                      className={`w-full h-11 md:h-10 px-4 rounded-xl font-bold text-sm leading-none transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-md relative overflow-hidden ${
                         loadingLocal
                           ? "bg-emerald-950/80 border-2 border-emerald-500 text-emerald-300 shadow-emerald-500/20 cursor-wait"
                           : "bg-emerald-500 text-slate-950 hover:bg-emerald-400 shadow-emerald-500/30"
@@ -3638,7 +3638,7 @@ export default function App() {
                 {/* Online Upload */}
                 <div
                   onPaste={(e) => handleImagePaste(e, "online")}
-                  className={`border rounded-3xl p-7 shadow-xl relative overflow-hidden transition-all duration-300 hover:shadow-2xl hover:border-sky-500/60 flex flex-col ${
+                  className={`border rounded-3xl p-4 sm:p-7 shadow-xl relative overflow-hidden transition-all duration-300 hover:shadow-2xl hover:border-sky-500/60 flex flex-col ${
                     isLight
                       ? "bg-white border-sky-500/30"
                       : "bg-gradient-to-b from-slate-900/90 to-slate-950/90 border-sky-500/40"
@@ -3649,7 +3649,7 @@ export default function App() {
                       <ExternalLink className="w-6 h-6" />
                     </div>
                     <div className="min-w-0">
-                      <h3 className={`font-bold text-base ${isLight ? "text-slate-900" : "text-slate-100"}`}>
+                      <h3 className={`font-bold text-lg md:text-base ${isLight ? "text-slate-900" : "text-slate-100"}`}>
                         {t("onlineTitle")}
                       </h3>
                       <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
@@ -3664,7 +3664,7 @@ export default function App() {
                   </div>
 
                   <div
-                    className={`border-2 border-dashed rounded-xl p-6 text-center transition cursor-pointer relative ${
+                    className={`border-2 border-dashed rounded-xl p-4 sm:p-6 text-center transition cursor-pointer relative ${
                       isLight
                         ? "border-slate-300 hover:border-sky-500 bg-slate-50"
                         : "border-slate-700 hover:border-sky-500/50 bg-slate-950/40"
@@ -3687,7 +3687,7 @@ export default function App() {
                             className="max-h-40 mx-auto rounded object-contain border border-slate-700"
                           />
                         ) : (
-                          <div className="grid grid-cols-3 gap-2 pointer-events-auto">
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pointer-events-auto">
                             {onlineImages.map((src, idx) => (
                               <div key={idx} className="relative group rounded-lg overflow-hidden border border-slate-700 bg-slate-950">
                                 <img src={src} alt={`Online ${idx + 1}`} className="h-24 w-full object-cover" />
@@ -3700,7 +3700,7 @@ export default function App() {
                                     e.stopPropagation();
                                     setOnlineImages((prev) => prev.filter((_, i) => i !== idx));
                                   }}
-                                  className="absolute top-1 right-1 p-1 rounded bg-red-600/90 text-white hover:bg-red-500"
+                                  className="absolute top-1 right-1 inline-flex h-9 w-9 items-center justify-center rounded bg-red-600/90 text-white hover:bg-red-500 md:h-auto md:w-auto md:p-1"
                                   title={language === "mm" ? "ဖယ်ရှားရန်" : "Remove"}
                                 >
                                   <X className="w-3 h-3" />
@@ -3722,7 +3722,7 @@ export default function App() {
                                 e.stopPropagation();
                                 onlineMoreInputRef.current?.click();
                               }}
-                              className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                              className={`inline-flex min-h-11 min-w-11 md:min-h-0 md:min-w-0 items-center justify-center px-3 py-1.5 md:px-2.5 md:py-1 rounded-lg text-xs font-semibold ${
                                 isLight
                                   ? "bg-sky-100 text-sky-800 hover:bg-sky-200"
                                   : "bg-sky-500/20 text-sky-300 hover:bg-sky-500/30"
@@ -3737,7 +3737,7 @@ export default function App() {
                               e.stopPropagation();
                               setOnlineImages([]);
                             }}
-                            className="px-2.5 py-1 rounded-lg text-xs bg-red-500/15 text-red-400 hover:bg-red-500/25"
+                            className="inline-flex min-h-11 min-w-11 md:min-h-0 md:min-w-0 items-center justify-center px-3 py-1.5 md:px-2.5 md:py-1 rounded-lg text-xs bg-red-500/15 text-red-400 hover:bg-red-500/25"
                           >
                             {onlineImages.length > 1
                               ? language === "mm" ? "အားလုံးဖယ်" : "Clear all"
@@ -3779,7 +3779,7 @@ export default function App() {
                     <button
                       onClick={handleScanOnline}
                       disabled={loadingOnline || loadingBoth}
-                      className={`w-full h-10 px-4 rounded-xl font-bold text-sm leading-none transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-md relative overflow-hidden ${
+                      className={`w-full h-11 md:h-10 px-4 rounded-xl font-bold text-sm leading-none transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-md relative overflow-hidden ${
                         loadingOnline
                           ? "bg-sky-950/80 border-2 border-sky-500 text-sky-300 shadow-sky-500/20 cursor-wait"
                           : "bg-sky-500 text-slate-950 hover:bg-sky-400 shadow-sky-500/30"
@@ -3823,7 +3823,7 @@ export default function App() {
                 <button
                   onClick={handleScanBoth}
                   disabled={loadingBoth || loadingLocal || loadingOnline}
-                  className={`w-full h-10 px-4 rounded-xl font-bold text-sm leading-none transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-md relative overflow-hidden ${
+                  className={`w-full h-11 md:h-10 px-4 rounded-xl font-bold text-sm leading-none transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-md relative overflow-hidden ${
                     loadingBoth
                       ? "bg-gradient-to-r from-emerald-500/20 to-teal-500/20 border-2 border-emerald-500/40 text-emerald-300 cursor-wait shadow-emerald-500/10"
                       : "bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 hover:from-emerald-400 hover:to-teal-400 shadow-emerald-500/20"
@@ -3864,13 +3864,13 @@ export default function App() {
             <div className="space-y-6 animate-fadeIn">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
-                  <h2 className={`font-bold text-base ${isLight ? "text-slate-900" : "text-white"}`}>
+                  <h2 className={`font-bold text-lg md:text-base ${isLight ? "text-slate-900" : "text-white"}`}>
                     {language === "mm" ? "စကန်ဖတ်ထားသော ဇယား (Scan Result Table)" : "Scan Result Table"}
                   </h2>
                   <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                     {language === "mm"
-                      ? "စာရွက်မှားဖတ်မိပါက အတန်းကို နှစ်ချက်နှိပ်၍ တိုက်ရိုက်ပြင်ဆင်/ထပ်ထည့်နိုင်သည်"
-                      : "Double-click a row to edit it in place"}
+                      ? "စာရွက်မှားဖတ်မိပါက အတန်းကို နှစ်ချက် (သို့) ဖုန်းပေါ်တွင် Edit ကိုနှိပ်၍ တိုက်ရိုက်ပြင်ဆင်/ထပ်ထည့်နိုင်သည်"
+                      : "Double-click a row — or tap Edit on a phone — to edit it in place"}
                   </p>
                 </div>
 
@@ -3878,7 +3878,7 @@ export default function App() {
                   {currentReferenceImage && (
                     <button
                       onClick={() => setShowReferenceImage(!showReferenceImage)}
-                      className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${
+                      className={`min-h-11 md:min-h-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${
                         showReferenceImage
                           ? "bg-sky-500 text-slate-950"
                           : isLight
@@ -3893,7 +3893,7 @@ export default function App() {
 
                   <button
                     onClick={() => handleAddMatchRow(scanSubTab)}
-                    className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${
+                    className={`min-h-11 md:min-h-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${
                       isLight
                         ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
                         : "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30"
@@ -3904,12 +3904,13 @@ export default function App() {
                   </button>
 
                   {/* Edit mode is entered by double-clicking a row in the table
-                      (and left the same way); there is no dedicated toggle. */}
+                      (and left the same way); below md an explicit Edit button
+                      toggles the same state because double-tap is unreliable. */}
 
                   <button
                     onClick={handleExportScanCsv}
                     disabled={currentScannedList.length === 0}
-                    className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                    className={`min-h-11 md:min-h-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-40 disabled:cursor-not-allowed ${
                       isLight
                         ? "bg-slate-200 text-slate-800 hover:bg-slate-300"
                         : "bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700"
@@ -3922,7 +3923,7 @@ export default function App() {
                   <button
                     onClick={clearScannedData}
                     title={language === "mm" ? "စကန်ဒေတာများ ဖျက်မည်" : "Clear Scanned Data"}
-                    className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${
+                    className={`min-h-11 md:min-h-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${
                       isLight
                         ? "bg-red-100 text-red-700 hover:bg-red-200"
                         : "bg-red-950/60 text-red-300 hover:bg-red-900/60 border border-red-500/30"
@@ -3933,7 +3934,7 @@ export default function App() {
                   </button>
 
                   <div
-                    className={`p-1.5 rounded-2xl border flex items-center gap-1.5 ${
+                    className={`p-1.5 rounded-2xl border flex flex-wrap items-center gap-1.5 ${
                       isLight ? "bg-white border-slate-200" : "bg-slate-900 border-slate-800"
                     }`}
                   >
@@ -3942,7 +3943,7 @@ export default function App() {
                         setScanSubTab("local");
                         setRefImageIdx(0);
                       }}
-                      className={`px-4 py-2 rounded-xl text-xs font-bold transition ${
+                      className={`inline-flex min-h-11 md:min-h-0 items-center justify-center px-4 py-2 rounded-xl text-xs font-bold transition ${
                         scanSubTab === "local"
                           ? "bg-emerald-500 text-slate-950 shadow-sm"
                           : isLight
@@ -3957,7 +3958,7 @@ export default function App() {
                         setScanSubTab("online");
                         setRefImageIdx(0);
                       }}
-                      className={`px-4 py-2 rounded-xl text-xs font-bold transition ${
+                      className={`inline-flex min-h-11 md:min-h-0 items-center justify-center px-4 py-2 rounded-xl text-xs font-bold transition ${
                         scanSubTab === "online"
                           ? "bg-sky-500 text-slate-950 shadow-sm"
                           : isLight
@@ -3989,7 +3990,7 @@ export default function App() {
                               key={idx}
                               type="button"
                               onClick={() => setRefImageIdx(idx)}
-                              className={`px-2 py-0.5 rounded text-xs font-mono font-bold transition ${
+                              className={`inline-flex min-h-11 min-w-11 md:min-h-0 md:min-w-0 items-center justify-center px-2 py-0.5 rounded text-xs font-mono font-bold transition ${
                                 safeRefImageIdx === idx
                                   ? "bg-sky-500 text-slate-950"
                                   : isLight
@@ -4005,7 +4006,7 @@ export default function App() {
                     </div>
                     <button
                       onClick={() => setShowReferenceImage(false)}
-                      className="text-xs text-slate-400 hover:text-slate-200"
+                      className="inline-flex min-h-11 md:min-h-0 items-center px-2 text-xs text-slate-400 hover:text-slate-200"
                     >
                       {language === "mm" ? "ပိတ်ရန်" : "Close"}
                     </button>
@@ -4020,7 +4021,7 @@ export default function App() {
 
               {currentScannedList.length === 0 ? (
                 <div
-                  className={`text-center py-20 rounded-2xl border ${
+                  className={`text-center py-12 sm:py-20 rounded-2xl border ${
                     isLight ? "bg-white border-slate-200" : "bg-slate-900/40 border-slate-800"
                   }`}
                 >
@@ -4034,24 +4035,24 @@ export default function App() {
               ) : (
                 <div className="space-y-6">
                   <div
-                    className={`border rounded-2xl p-6 shadow-md overflow-hidden ${
+                    className={`border rounded-2xl p-4 sm:p-6 shadow-md overflow-hidden ${
                       isLight ? "bg-white border-slate-200" : "bg-slate-900/90 border-slate-800"
                     }`}
                   >
                     <div
-                      className={`flex items-center justify-between mb-4 pb-3 border-b ${
+                      className={`flex flex-wrap items-center justify-between gap-2 mb-4 pb-3 border-b ${
                         isLight ? "border-slate-200" : "border-slate-800"
                       }`}
                     >
                       <h3
-                        className={`font-bold text-sm flex items-center gap-2.5 ${
+                        className={`font-bold text-base md:text-sm flex items-center gap-2.5 ${
                           scanSubTab === "local" ? goodText : isLight ? "text-sky-700" : "text-sky-500"
                         }`}
                       >
                         <FileText className="w-4 h-4" />
                         {scanSubTab === "local" ? "Local Baseline Odds Sheet" : "Online Website Odds Sheet"}
                       </h3>
-                      <span className={`text-xs font-mono ${warnText}`}>
+                      <span className={`hidden md:inline text-xs font-mono ${warnText}`}>
                         {isEditMode
                           ? language === "mm"
                             ? "ပြင်ဆင်ရန် အတန်းကို နှစ်ချက်နှိပ်ပါ"
@@ -4060,6 +4061,29 @@ export default function App() {
                           ? "Clean View Mode"
                           : "View Mode"}
                       </span>
+                      {/* Touch devices cannot double-click reliably, so phones get
+                          an explicit edit-mode switch that mirrors row double-click. */}
+                      <button
+                        type="button"
+                        onClick={() => setIsEditMode((on) => !on)}
+                        aria-pressed={isEditMode}
+                        className={`md:hidden inline-flex min-h-11 items-center gap-1.5 rounded-lg border px-3.5 text-xs font-bold transition ${
+                          isEditMode
+                            ? "bg-amber-500 border-amber-400 text-slate-950"
+                            : isLight
+                            ? "bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200"
+                            : "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700"
+                        }`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        {isEditMode
+                          ? language === "mm"
+                            ? "ပြင်ဆင်မှု ပြီးပါပြီ"
+                            : "Done"
+                          : language === "mm"
+                          ? "ပြင်ဆင်ရန်"
+                          : "Edit"}
+                      </button>
                     </div>
 
                     {/* Price-change toolbar: freeze today's prices, re-scan, then
@@ -4071,7 +4095,7 @@ export default function App() {
                     >
                       <button
                         onClick={() => snapshotBaseline(scanSubTab)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-400 text-xs font-semibold hover:bg-amber-500/25 transition-colors"
+                        className="inline-flex min-h-11 md:min-h-0 items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-400 text-xs font-semibold hover:bg-amber-500/25 transition-colors"
                         title={t("baselineHelp")}
                       >
                         <History className="w-3.5 h-3.5" />
@@ -4093,7 +4117,7 @@ export default function App() {
                       {currentChangedCount > 0 && (
                         <button
                           onClick={() => clearChanges(scanSubTab)}
-                          className={`text-xs px-2.5 py-1.5 rounded-lg border transition-colors ${
+                          className={`inline-flex min-h-11 md:min-h-0 items-center text-xs px-2.5 py-1.5 rounded-lg border transition-colors ${
                             isLight
                               ? "border-slate-300 text-slate-600 hover:bg-slate-100"
                               : "border-slate-700 text-slate-400 hover:bg-slate-800"
@@ -4104,6 +4128,8 @@ export default function App() {
                       )}
                     </div>
 
+                    {/* Desktop (md and up): the original fixed grid. */}
+                    <div className="hidden md:block">
                     <div className="w-full overflow-x-auto">
                       <table className="w-full min-w-[840px] text-left text-sm border-collapse table-fixed">
                         {/* One grid for both modes: entering or leaving edit
@@ -4569,6 +4595,391 @@ export default function App() {
                         </tbody>
                       </table>
                     </div>
+                    </div>
+
+                    {/* Mobile (below md): the same sheet as stacked cards so
+                        nothing scrolls sideways. League grouping, edit mode,
+                        warnings and price-change markers mirror the table. */}
+                    <div className="md:hidden space-y-5">
+                      {Object.entries(groupByDefaultLeague(currentScannedList)).map(([leagueName, entries]) => (
+                        <div key={leagueName} className="space-y-2.5">
+                          <div
+                            className={`rounded-lg border px-3 py-2 text-center text-sm font-bold tracking-wide select-none ${
+                              isLight
+                                ? "bg-slate-200 border-slate-300 text-slate-900"
+                                : "bg-slate-800 border-slate-700 text-emerald-300"
+                            }`}
+                          >
+                            {leagueName}
+                          </div>
+                          {entries.map(({ match: m, globalIndex }) => {
+                            const cardInputBase = `min-w-0 rounded-lg border bg-transparent px-2.5 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-emerald-400 ${
+                              isLight
+                                ? "border-slate-300 text-slate-900 placeholder:text-slate-400"
+                                : "border-slate-700 text-slate-100 placeholder:text-slate-500"
+                            }`;
+                            const cardPrevInputClass = `w-full min-w-0 rounded-lg border bg-transparent px-2.5 py-2 text-center font-mono text-[11px] line-through opacity-70 focus:outline-none focus:ring-1 focus:ring-red-400 ${
+                              isLight
+                                ? "border-slate-200 text-slate-500 placeholder:text-slate-400"
+                                : "border-slate-800 text-slate-400 placeholder:text-slate-600"
+                            }`;
+                            const bodyChanged = hasChange(m.handicap, m.prevHandicap);
+                            const priceChanged = hasChange(m.awayOdds, m.prevAwayOdds);
+                            const goalUpChanged = hasChange(m.goalLine, m.prevGoalLine);
+                            const goalDownChanged = hasChange(m.goalDown, m.prevGoalDown);
+                            // Same checks as the desktop grid above, so a cell
+                            // never warns in one layout and stays silent in the other.
+                            const rowWarnings: string[] = [];
+                            if (scanSubTab === "local") {
+                              if (!m.handicap) rowWarnings.push(language === "mm" ? "Body 1 ဗလာ" : "Body 1 blank");
+                              if (!m.awayOdds) rowWarnings.push(language === "mm" ? "Body 2 ဗလာ" : "Body 2 blank");
+                              if (!m.homeHasArrow && !m.awayHasArrow)
+                                rowWarnings.push(language === "mm" ? "↑ မပါ" : "no ↑");
+                              if (!m.goalLine && !m.goalDown)
+                                rowWarnings.push(language === "mm" ? "G ↑/↓ ဗလာ" : "G ↑/↓ blank");
+                              if (m.nameCheck === "diff")
+                                rowWarnings.push(
+                                  language === "mm"
+                                    ? `အသင်းနာမည် နှစ်ကြိမ်ဖတ်တာ မတူ (${m.nameAltHome || "-"} / ${m.nameAltAway || "-"})`
+                                    : `team name read twice, differs (${m.nameAltHome || "-"} / ${m.nameAltAway || "-"})`
+                                );
+                            }
+                            const arrowButtonClass = (on: boolean) =>
+                              `inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-sm font-bold border ${
+                                on
+                                  ? "bg-sky-500/25 border-sky-400 text-sky-300"
+                                  : "border-dashed border-slate-600 text-slate-600 hover:text-slate-400"
+                              }`;
+                            const warningBadge = rowWarnings.length > 0 && (
+                              <span
+                                title={rowWarnings.join(" · ")}
+                                className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] leading-tight font-sans font-semibold text-amber-500"
+                              >
+                                ⚠ {rowWarnings.length}
+                              </span>
+                            );
+                            const priceBoxClass = `rounded-lg border p-2.5 ${
+                              isLight ? "bg-slate-50 border-slate-200" : "bg-slate-900/60 border-slate-800"
+                            }`;
+                            const priceLabelClass = `text-[11px] font-semibold ${
+                              isLight ? "text-slate-500" : "text-slate-400"
+                            }`;
+                            return (
+                              <div
+                                key={globalIndex}
+                                onDoubleClick={(e) => {
+                                  if ((e.target as HTMLElement).closest("input, textarea, select, button")) return;
+                                  setIsEditMode((on) => !on);
+                                }}
+                                className={`rounded-xl border p-3.5 space-y-3 ${
+                                  isLight ? "bg-white border-slate-200" : "bg-slate-950/40 border-slate-800"
+                                }`}
+                              >
+                                {/* Time + warning badge + delete (edit mode only) */}
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                                    {isEditMode ? (
+                                      <input
+                                        type="text"
+                                        value={m.time}
+                                        onChange={(e) =>
+                                          handleMatchFieldChange(scanSubTab, globalIndex, "time", e.target.value)
+                                        }
+                                        className={`${cardInputBase} w-24 shrink-0 text-center font-mono`}
+                                      />
+                                    ) : (
+                                      <span className={`text-sm font-mono ${isLight ? "text-slate-600" : "text-slate-400"}`}>
+                                        {localTimeOnly(m.time)}
+                                      </span>
+                                    )}
+                                    {warningBadge}
+                                  </div>
+                                  {isEditMode && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteMatchRow(scanSubTab, globalIndex)}
+                                      title="Delete row"
+                                      aria-label="Delete row"
+                                      className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-red-400 hover:bg-red-500/15"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </div>
+
+                                {rowWarnings.length > 0 && (
+                                  <p className="text-xs md:text-[11px] leading-snug text-amber-500">{rowWarnings.join(" · ")}</p>
+                                )}
+
+                                {/* Home / Away teams */}
+                                <div className="space-y-2">
+                                  {isEditMode ? (
+                                    <>
+                                      <div className="flex items-center gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => handlePickArrow(globalIndex, false)}
+                                          title="နှိပ်ရင် ↑ ဤအသင်း (ပေါ်အသင်း) ဘက်သို့ ရောက်မည်"
+                                          className={arrowButtonClass(isSet(m.homeHasArrow))}
+                                        >
+                                          ↑
+                                        </button>
+                                        <input
+                                          type="text"
+                                          value={m.homeTeam}
+                                          placeholder="Home team"
+                                          onChange={(e) =>
+                                            handleMatchFieldChange(scanSubTab, globalIndex, "homeTeam", e.target.value)
+                                          }
+                                          className={`${cardInputBase} w-full font-medium`}
+                                        />
+                                      </div>
+                                      {m.nameCheck === "diff" && m.nameAltHome && (
+                                        <p className="pl-[52px] text-[11px] leading-tight text-amber-500/90">
+                                          2nd: {m.nameAltHome}
+                                        </p>
+                                      )}
+                                      <div className="flex items-center gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => handlePickArrow(globalIndex, true)}
+                                          title="နှိပ်ရင် ↑ ဤအသင်း (ပေါ်အသင်း) ဘက်သို့ ရောက်မည်"
+                                          className={arrowButtonClass(isSet(m.awayHasArrow))}
+                                        >
+                                          ↑
+                                        </button>
+                                        <input
+                                          type="text"
+                                          value={m.awayTeam}
+                                          placeholder="Away team"
+                                          onChange={(e) =>
+                                            handleMatchFieldChange(scanSubTab, globalIndex, "awayTeam", e.target.value)
+                                          }
+                                          className={`${cardInputBase} w-full font-medium`}
+                                        />
+                                      </div>
+                                      {m.nameCheck === "diff" && m.nameAltAway && (
+                                        <p className="pl-[52px] text-[11px] leading-tight text-amber-500/90">
+                                          2nd: {m.nameAltAway}
+                                        </p>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <div className="space-y-1.5">
+                                      <div className="flex items-center gap-2">
+                                        <span
+                                          title={isSet(m.homeHasArrow) ? "ကြေးရှိသော အပေါ်အသင်း" : undefined}
+                                          className={`w-4 shrink-0 text-center text-sm font-bold leading-none ${
+                                            isSet(m.homeHasArrow) ? "text-sky-400" : "opacity-0"
+                                          }`}
+                                        >
+                                          ↑
+                                        </span>
+                                        <span
+                                          className={`min-w-0 flex-1 break-words text-sm font-medium ${
+                                            isLight ? "text-slate-900" : "text-slate-100"
+                                          }`}
+                                        >
+                                          {m.homeTeam || "-"}
+                                        </span>
+                                      </div>
+                                      {m.nameCheck === "diff" && m.nameAltHome && (
+                                        <span
+                                          className="block pl-6 text-[11px] leading-tight text-amber-500/90"
+                                          title={
+                                            language === "mm"
+                                              ? "ဒုတိယအကြိမ်ဖတ်တာ — ဒီစာလုံးနဲ့ မတူပါ"
+                                              : "Second read disagreed — it saw this instead"
+                                          }
+                                        >
+                                          2nd: {m.nameAltHome}
+                                        </span>
+                                      )}
+                                      <div className="flex items-center gap-2">
+                                        <span
+                                          title={isSet(m.awayHasArrow) ? "ကြေးရှိသော အပေါ်အသင်း" : undefined}
+                                          className={`w-4 shrink-0 text-center text-sm font-bold leading-none ${
+                                            isSet(m.awayHasArrow) ? "text-sky-400" : "opacity-0"
+                                          }`}
+                                        >
+                                          ↑
+                                        </span>
+                                        <span
+                                          className={`min-w-0 flex-1 break-words text-sm font-medium ${
+                                            isLight ? "text-slate-900" : "text-slate-100"
+                                          }`}
+                                        >
+                                          {m.awayTeam || "-"}
+                                        </span>
+                                      </div>
+                                      {m.nameCheck === "diff" && m.nameAltAway && (
+                                        <span
+                                          className="block pl-6 text-[11px] leading-tight text-amber-500/90"
+                                          title={
+                                            language === "mm"
+                                              ? "ဒုတိယအကြိမ်ဖတ်တာ — ဒီစာလုံးနဲ့ မတူပါ"
+                                              : "Second read disagreed — it saw this instead"
+                                          }
+                                        >
+                                          2nd: {m.nameAltAway}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* Prices: Body 1, Body 2, G ↑, G ↓ */}
+                                <div className="grid grid-cols-2 gap-2">
+                                  {/* Body 1 */}
+                                  <div className={priceBoxClass}>
+                                    <div className={priceLabelClass}>Body 1</div>
+                                    {isEditMode ? (
+                                      <div className="mt-1.5 space-y-1.5">
+                                        <input
+                                          type="text"
+                                          value={m.handicap}
+                                          onChange={(e) =>
+                                            handleMatchFieldChange(scanSubTab, globalIndex, "handicap", e.target.value)
+                                          }
+                                          className={`${cardInputBase} w-full text-center font-mono`}
+                                        />
+                                        <input
+                                          type="text"
+                                          value={m.prevHandicap || ""}
+                                          placeholder="အရင်"
+                                          title="5:30pm မတိုင်မီ မူလကြေး (ခြစ်ပြရန်)"
+                                          onChange={(e) =>
+                                            handleMatchFieldChange(scanSubTab, globalIndex, "prevHandicap", e.target.value)
+                                          }
+                                          className={cardPrevInputClass}
+                                        />
+                                      </div>
+                                    ) : bodyChanged ? (
+                                      <div className="mt-1 flex items-baseline justify-center gap-1.5 font-mono text-red-500">
+                                        <span className="text-xs line-through opacity-50">{m.prevHandicap}</span>
+                                        <span className="text-sm">{m.handicap}</span>
+                                      </div>
+                                    ) : (
+                                      <div className={`mt-1 text-center font-mono text-sm ${isLight ? "text-slate-900" : "text-slate-100"}`}>
+                                        {m.handicap || "-"}
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {/* Body 2 */}
+                                  <div className={priceBoxClass}>
+                                    <div className={priceLabelClass}>Body 2</div>
+                                    {isEditMode ? (
+                                      <div className="mt-1.5 space-y-1.5">
+                                        <input
+                                          type="text"
+                                          value={m.awayOdds}
+                                          onChange={(e) =>
+                                            handleMatchFieldChange(scanSubTab, globalIndex, "awayOdds", e.target.value)
+                                          }
+                                          className={`${cardInputBase} w-full text-center font-mono`}
+                                        />
+                                        <input
+                                          type="text"
+                                          value={m.prevAwayOdds || ""}
+                                          placeholder="အရင်"
+                                          title="5:30pm မတိုင်မီ မူလကြေး (ခြစ်ပြရန်)"
+                                          onChange={(e) =>
+                                            handleMatchFieldChange(scanSubTab, globalIndex, "prevAwayOdds", e.target.value)
+                                          }
+                                          className={cardPrevInputClass}
+                                        />
+                                      </div>
+                                    ) : priceChanged ? (
+                                      <div className="mt-1 flex items-baseline justify-center gap-1.5 font-mono text-red-500 font-bold">
+                                        <span className="text-xs line-through opacity-50 font-normal">{m.prevAwayOdds}</span>
+                                        <span className="text-sm">{m.awayOdds}</span>
+                                      </div>
+                                    ) : (
+                                      <div className={`mt-1 text-center font-mono text-sm ${isLight ? "text-slate-900" : "text-slate-100"}`}>
+                                        {m.awayOdds || "-"}
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {/* G ↑ */}
+                                  <div className={priceBoxClass}>
+                                    <div className={priceLabelClass}>G ↑</div>
+                                    {isEditMode ? (
+                                      <div className="mt-1.5 space-y-1.5">
+                                        <input
+                                          type="text"
+                                          value={m.goalLine || ""}
+                                          onChange={(e) =>
+                                            handleMatchFieldChange(scanSubTab, globalIndex, "goalLine", e.target.value)
+                                          }
+                                          className={`${cardInputBase} w-full text-center font-mono`}
+                                        />
+                                        <input
+                                          type="text"
+                                          value={m.prevGoalLine || ""}
+                                          placeholder="အရင်"
+                                          title="5:30pm မတိုင်မီ မူလကြေး (ခြစ်ပြရန်)"
+                                          onChange={(e) =>
+                                            handleMatchFieldChange(scanSubTab, globalIndex, "prevGoalLine", e.target.value)
+                                          }
+                                          className={cardPrevInputClass}
+                                        />
+                                      </div>
+                                    ) : goalUpChanged ? (
+                                      <div className="mt-1 flex items-baseline justify-center gap-1.5 font-mono text-red-500 font-bold">
+                                        <span className="text-xs line-through opacity-50 font-normal">{m.prevGoalLine}</span>
+                                        <span className="text-sm">{m.goalLine}</span>
+                                      </div>
+                                    ) : (
+                                      <div className={`mt-1 text-center font-mono text-sm ${isLight ? "text-slate-900" : "text-slate-100"}`}>
+                                        {m.goalLine || "-"}
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {/* G ↓ */}
+                                  <div className={priceBoxClass}>
+                                    <div className={priceLabelClass}>G ↓</div>
+                                    {isEditMode ? (
+                                      <div className="mt-1.5 space-y-1.5">
+                                        <input
+                                          type="text"
+                                          value={m.goalDown || ""}
+                                          onChange={(e) =>
+                                            handleMatchFieldChange(scanSubTab, globalIndex, "goalDown", e.target.value)
+                                          }
+                                          className={`${cardInputBase} w-full text-center font-mono`}
+                                        />
+                                        <input
+                                          type="text"
+                                          value={m.prevGoalDown || ""}
+                                          placeholder="အရင်"
+                                          title="5:30pm မတိုင်မီ မူလကြေး (ခြစ်ပြရန်)"
+                                          onChange={(e) =>
+                                            handleMatchFieldChange(scanSubTab, globalIndex, "prevGoalDown", e.target.value)
+                                          }
+                                          className={cardPrevInputClass}
+                                        />
+                                      </div>
+                                    ) : goalDownChanged ? (
+                                      <div className="mt-1 flex items-baseline justify-center gap-1.5 font-mono text-red-500 font-bold">
+                                        <span className="text-xs line-through opacity-50 font-normal">{m.prevGoalDown}</span>
+                                        <span className="text-sm">{m.goalDown}</span>
+                                      </div>
+                                    ) : (
+                                      <div className={`mt-1 text-center font-mono text-sm ${isLight ? "text-slate-900" : "text-slate-100"}`}>
+                                        {m.goalDown || <span className="opacity-40">-</span>}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
                   </div>
 
                   {/* Proceed to Compare Button */}
@@ -4601,7 +5012,7 @@ export default function App() {
             <div className="space-y-6 animate-fadeIn">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className={`font-bold text-base ${isLight ? "text-slate-900" : "text-white"}`}>
+                  <h2 className={`font-bold text-lg md:text-base ${isLight ? "text-slate-900" : "text-white"}`}>
                     {t("compare")}
                   </h2>
                   <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
@@ -4615,7 +5026,7 @@ export default function App() {
                     <>
                       <button
                         onClick={handleExportCompareCsv}
-                        className={`px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 transition ${
+                        className={`min-h-11 md:min-h-0 px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 transition ${
                           isLight
                             ? "bg-slate-200 text-slate-800 hover:bg-slate-300"
                             : "bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700"
@@ -4626,7 +5037,7 @@ export default function App() {
                       </button>
                       <button
                         onClick={handleCopyComparisonSummary}
-                        className={`px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 transition ${
+                        className={`min-h-11 md:min-h-0 px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 transition ${
                           isLight
                             ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
                             : "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30"
@@ -4645,7 +5056,7 @@ export default function App() {
                   )}
                   <button
                     onClick={() => setActiveTab("scan")}
-                    className={`px-4 py-2 rounded-xl text-sm transition ${
+                    className={`inline-flex min-h-11 md:min-h-0 items-center justify-center px-4 py-2 rounded-xl text-sm transition ${
                       isLight
                         ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
                         : "bg-slate-800 text-slate-200 hover:bg-slate-700"
@@ -4658,7 +5069,7 @@ export default function App() {
 
               {!result ? (
                 <div
-                  className={`text-center py-20 rounded-2xl border ${
+                  className={`text-center py-12 sm:py-20 rounded-2xl border ${
                     isLight ? "bg-white border-slate-200" : "bg-slate-900/40 border-slate-800"
                   }`}
                 >
@@ -4670,11 +5081,11 @@ export default function App() {
               ) : (
                 <div className="space-y-6">
                   <div
-                    className={`border rounded-2xl p-6 shadow-md ${
+                    className={`border rounded-2xl p-4 sm:p-6 shadow-md ${
                       isLight ? "bg-white border-slate-200" : "bg-slate-900/80 border-slate-800"
                     }`}
                   >
-                    <h3 className={`text-sm font-semibold flex items-center gap-2.5 mb-3 ${goodText}`}>
+                    <h3 className={`text-base md:text-sm font-semibold flex items-center gap-2.5 mb-3 ${goodText}`}>
                       <TrendingUp className="w-5 h-5" />
                       {language === "mm" ? "AI ခြုံငုံသုံးသပ်ချက်" : "AI Summary"}
                     </h3>
@@ -4690,17 +5101,17 @@ export default function App() {
                   </div>
 
                   <div
-                    className={`p-3.5 rounded-2xl border flex items-center justify-between gap-4 ${
+                    className={`p-3 sm:p-3.5 rounded-2xl border flex items-center justify-between gap-4 ${
                       isLight ? "bg-white border-slate-200" : "bg-slate-900/40 border-slate-800"
                     }`}
                   >
-                    <div className="flex flex-wrap items-center gap-3 text-sm">
+                    <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 text-sm">
                       <span className={isLight ? "text-slate-600 font-medium" : "text-slate-400 font-medium"}>
                         {language === "mm" ? "စစ်ထုတ်ရန်:" : "Filter:"}
                       </span>
                       <button
                         onClick={() => setComparisonFilter("all")}
-                        className={`px-3.5 py-2 rounded-xl font-medium transition ${
+                        className={`inline-flex min-h-11 md:min-h-0 items-center justify-center px-3.5 py-2 rounded-xl font-medium transition ${
                           comparisonFilter === "all"
                             ? "bg-emerald-500 text-slate-950 font-bold"
                             : isLight
@@ -4712,7 +5123,7 @@ export default function App() {
                       </button>
                       <button
                         onClick={() => setComparisonFilter("discrepancy")}
-                        className={`px-3.5 py-2 rounded-xl font-medium transition ${
+                        className={`inline-flex min-h-11 md:min-h-0 items-center justify-center px-3.5 py-2 rounded-xl font-medium transition ${
                           comparisonFilter === "discrepancy"
                             ? "bg-amber-500 text-slate-950 font-bold"
                             : isLight
@@ -4725,7 +5136,7 @@ export default function App() {
                       </button>
                       <button
                         onClick={() => setComparisonFilter("matched")}
-                        className={`px-3.5 py-2 rounded-xl font-medium transition ${
+                        className={`inline-flex min-h-11 md:min-h-0 items-center justify-center px-3.5 py-2 rounded-xl font-medium transition ${
                           comparisonFilter === "matched"
                             ? "bg-teal-500 text-slate-950 font-bold"
                             : isLight
@@ -4739,147 +5150,177 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div
-                    className={`border rounded-2xl overflow-hidden shadow-md ${
-                      isLight ? "bg-white border-slate-200" : "bg-slate-900/80 border-slate-800"
-                    }`}
-                  >
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-sm">
-                        <thead>
-                          <tr
-                            className={`border-b ${
-                              isLight
-                                ? "bg-slate-100 text-slate-800 border-slate-200"
-                                : "bg-slate-950/80 text-slate-200 border-slate-800"
-                            }`}
-                          >
-                            <th className="py-4 px-4">{language === "mm" ? "အချိန်" : "Time"}</th>
-                            <th className="py-4 px-4">{language === "mm" ? "ပွဲစဉ် (Teams)" : "Match (Teams)"}</th>
-                            <th className={`py-4 px-4 bg-emerald-500/10 ${goodText}`}>Local Baseline</th>
-                            <th className="py-4 px-4 bg-sky-500/10 text-sky-500">Online Website</th>
-                            <th className="py-4 px-4">{language === "mm" ? "အခြေအနေ" : "Status"}</th>
-                            <th className="py-4 px-4">{language === "mm" ? "သုံးသပ်ချက်" : "Analysis"}</th>
-                          </tr>
-                        </thead>
-                        <tbody className={`divide-y ${isLight ? "divide-slate-200" : "divide-slate-800/50"}`}>
-                          {result.matches
-                            ?.filter((m) => {
-                              if (comparisonFilter === "discrepancy") return m.hasDiscrepancy;
-                              if (comparisonFilter === "matched") return !m.hasDiscrepancy;
-                              return true;
-                            })
-                            .map((m, idx) => (
-                              <tr
-                                key={m.id || idx}
-                                className={`${
-                                  m.hasDiscrepancy ? (isLight ? "bg-amber-50/60" : "bg-amber-950/10") : ""
-                                } ${isLight ? "hover:bg-slate-50" : "hover:bg-slate-800/40"}`}
-                              >
-                                <td className={`py-4 px-4 font-mono ${isLight ? "text-slate-600" : "text-slate-400"}`}>
-                                  {m.time}
-                                </td>
-                                <td className={`py-4 px-4 font-bold ${isLight ? "text-slate-900" : "text-slate-100"}`}>
-                                  {m.homeTeam} vs {m.awayTeam}
-                                </td>
-                                <td className="py-4 px-4 bg-emerald-500/5 font-mono">
-                                  <span className={`font-bold ${goodText}`}>Body: {m.local?.handicap || "-"}</span>
-                                  <span
-                                    className={`block text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}
-                                  >
-                                    အိမ် {m.local?.homeOdds || m.local?.handicap || "-"} / ဧည့် {m.local?.awayOdds || "-"}
-                                  </span>
-                                  {(m.local?.goalLine || m.local?.goalDown) && (
-                                    <span className={`block text-xs mt-1 ${warnText}`}>
-                                      G ↑: {m.local?.goalLine || "-"} / G ↓: {m.local?.goalDown || "-"}
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="py-4 px-4 bg-sky-500/5 font-mono">
-                                  <span className="font-bold text-sky-500">Body: {m.online?.handicap || "-"}</span>
-                                  <span
-                                    className={`block text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}
-                                  >
-                                    အိမ် {m.online?.homeOdds || "-"} / ဧည့် {m.online?.awayOdds || "-"}
-                                  </span>
-                                  {(m.online?.goalLine || m.online?.goalDown || m.online?.overOdds || m.online?.underOdds) && (
-                                    <span className={`block text-xs mt-1 ${warnText}`}>
-                                      G: {m.online?.goalLine || "-"}
-                                      {(m.online?.overOdds || m.online?.underOdds) &&
-                                        ` (↑${m.online?.overOdds || "-"} / ↓${m.online?.underOdds || "-"})`}
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="py-4 px-4">
-                                  {m.status === "UNMATCHED_ONLINE" ? (
-                                    <span
-                                      className={`px-3 py-1 rounded-full text-xs font-semibold border ${
-                                        isLight
-                                          ? "bg-slate-100 text-slate-600 border-slate-300"
-                                          : "bg-slate-800 text-slate-300 border-slate-700"
-                                      }`}
-                                    >
-                                      {language === "mm" ? "မတွေ့ပါ" : "Unmatched"}
-                                    </span>
-                                  ) : m.hasDiscrepancy ? (
-                                    <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${warnChip}`}>
-                                      {language === "mm" ? "ကြေးဟ" : "Discrepant"}
-                                    </span>
-                                  ) : (
-                                    <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${goodChip}`}>
-                                      {language === "mm" ? "တူညီ" : "Matched"}
-                                    </span>
-                                  )}
-                                </td>
-                                <td
-                                  className={`py-4 px-4 text-sm max-w-sm ${
-                                    isLight ? "text-slate-700" : "text-slate-200"
-                                  }`}
+{/* Desktop: Table layout (md and up) */}
+                  <div className="hidden md:block">
+                    <div
+                      className={`border rounded-2xl overflow-hidden shadow-md ${isLight ? "bg-white border-slate-200" : "bg-slate-900/80 border-slate-800"}`}
+                    >
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-sm">
+                          <thead>
+                            <tr
+                              className={`border-b ${isLight ? "bg-slate-100 text-slate-800 border-slate-200" : "bg-slate-950/80 text-slate-200 border-slate-800"}`}
+                            >
+                              <th className="py-4 px-4">{language === "mm" ? "အချိန်" : "Time"}</th>
+                              <th className="py-4 px-4">{language === "mm" ? "ပွဲစဉ် (Teams)" : "Match (Teams)"}</th>
+                              <th className={`py-4 px-4 bg-emerald-500/10 ${goodText}`}>Local Baseline</th>
+                              <th className="py-4 px-4 bg-sky-500/10 text-sky-500">Online Website</th>
+                              <th className="py-4 px-4">{language === "mm" ? "အခြေအနေ" : "Status"}</th>
+                              <th className="py-4 px-4">{language === "mm" ? "သုံးသပ်ချက်" : "Analysis"}</th>
+                            </tr>
+                          </thead>
+                          <tbody className={`divide-y ${isLight ? "divide-slate-200" : "divide-slate-800/50"}`}>
+                            {result.matches
+                              ?.filter((m) => {
+                                if (comparisonFilter === "discrepancy") return m.hasDiscrepancy;
+                                if (comparisonFilter === "matched") return !m.hasDiscrepancy;
+                                return true;
+                              })
+                              .map((m, idx) => (
+                                <tr
+                                  key={m.id || idx}
+                                  className={`${m.hasDiscrepancy ? (isLight ? "bg-amber-50/60" : "bg-amber-950/10") : ""} ${isLight ? "hover:bg-slate-50" : "hover:bg-slate-800/40"}`}
                                 >
-                                  {(() => {
-                                    const badges = resolveWaterBadges(m, language);
-                                    if (badges.length === 0) return null;
-                                    return (
-                                      <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
-                                        {badges.map((badge, bIdx) => (
-                                          <span
-                                            key={bIdx}
-                                            title={badge.sub || undefined}
-                                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-mono font-bold border ${
-                                              badge.tone === "online"
-                                                ? isLight
-                                                  ? "bg-sky-50 text-sky-700 border-sky-200"
-                                                  : "bg-sky-500/15 text-sky-300 border-sky-500/30"
-                                                : badge.tone === "local"
-                                                  ? isLight
-                                                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                                    : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
-                                                  : badge.tone === "flip"
-                                                    ? isLight
-                                                      ? "bg-red-50 text-red-700 border-red-200"
-                                                      : "bg-red-500/15 text-red-300 border-red-500/30"
-                                                    : isLight
-                                                      ? "bg-slate-100 text-slate-600 border-slate-200"
-                                                      : "bg-slate-800 text-slate-300 border-slate-700"
-                                            }`}
-                                          >
-                                            <span className="font-sans font-semibold">{badge.label}</span>
-                                            <span>{badge.value}</span>
-                                            {badge.sub && (
-                                              <span className="opacity-70 font-normal text-[11px]">({badge.sub})</span>
-                                            )}
-                                          </span>
-                                        ))}
-                                      </div>
-                                    );
-                                  })()}
-                                  <div>{m.discrepancyNote || "-"}</div>
-                                </td>
-                              </tr>
-                            ))}
-                        </tbody>
-                      </table>
+                                  <td className={`py-4 px-4 font-mono ${isLight ? "text-slate-600" : "text-slate-400"}`}>
+                                    {m.time}
+                                  </td>
+                                  <td className={`py-4 px-4 font-bold ${isLight ? "text-slate-900" : "text-slate-100"}`}>
+                                    {m.homeTeam} vs {m.awayTeam}
+                                  </td>
+                                  <td className="py-4 px-4 bg-emerald-500/5 font-mono">
+                                    <span className={`font-bold ${goodText}`}>Body: {m.local?.handicap || "-"}</span>
+                                    <span className={`block text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}>
+                                      အိမ် {m.local?.homeOdds || m.local?.handicap || "-"} / ဧည့် {m.local?.awayOdds || "-"}
+                                    </span>
+                                    {(m.local?.goalLine || m.local?.goalDown) && (
+                                      <span className={`block text-xs mt-1 ${warnText}`}>
+                                        G ↑: {m.local?.goalLine || "-"} / G ↓: {m.local?.goalDown || "-"}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-4 px-4 bg-sky-500/5 font-mono">
+                                    <span className="font-bold text-sky-500">Body: {m.online?.handicap || "-"}</span>
+                                    <span className={`block text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}>
+                                      အိမ် {m.online?.homeOdds || "-"} / ဧည့် {m.online?.awayOdds || "-"}
+                                    </span>
+                                    {(m.online?.goalLine || m.online?.goalDown || m.online?.overOdds || m.online?.underOdds) && (
+                                      <span className={`block text-xs mt-1 ${warnText}`}>
+                                        G: {m.online?.goalLine || "-"}
+                                        {(m.online?.overOdds || m.online?.underOdds) && ` (↑${m.online?.overOdds || "-"} / ↓${m.online?.underOdds || "-"})`}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-4 px-4">
+                                    {m.status === "UNMATCHED_ONLINE" ? (
+                                      <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${isLight ? "bg-slate-100 text-slate-600 border-slate-300" : "bg-slate-800 text-slate-300 border-slate-700"}`}>
+                                        {language === "mm" ? "မတွေ့ပါ" : "Unmatched"}
+                                      </span>
+                                    ) : m.hasDiscrepancy ? (
+                                      <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${warnChip}`}>
+                                        {language === "mm" ? "ကြေးဟ" : "Discrepant"}
+                                      </span>
+                                    ) : (
+                                      <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${goodChip}`}>
+                                        {language === "mm" ? "တူညီ" : "Matched"}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className={`py-4 px-4 text-sm max-w-sm ${isLight ? "text-slate-700" : "text-slate-200"}`}>
+                                    {(() => {
+                                      const badges = resolveWaterBadges(m, language);
+                                      if (badges.length === 0) return null;
+                                      return (
+                                        <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+                                          {badges.map((badge, bIdx) => (
+                                            <span key={bIdx} title={badge.sub || undefined} className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-mono font-bold border ${badge.tone === "online" ? (isLight ? "bg-sky-50 text-sky-700 border-sky-200" : "bg-sky-500/15 text-sky-300 border-sky-500/30") : badge.tone === "local" ? (isLight ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30") : badge.tone === "flip" ? (isLight ? "bg-red-50 text-red-700 border-red-200" : "bg-red-500/15 text-red-300 border-red-500/30") : (isLight ? "bg-slate-100 text-slate-600 border-slate-200" : "bg-slate-800 text-slate-300 border-slate-700")}`}>
+                                              <span className="font-sans font-semibold">{badge.label}</span>
+                                              <span>{badge.value}</span>
+                                              {badge.sub && <span className="opacity-70 font-normal text-[11px]">({badge.sub})</span>}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      );
+                                    })()}
+                                    <div>{m.discrepancyNote || "-"}</div>
+                                  </td>
+                                </tr>
+                              ))}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
+                  </div>
+
+                  {/* Mobile: Card-based layout (below md) */}
+                  <div className="md:hidden space-y-3">
+                    {result.matches
+                      ?.filter((m) => {
+                        if (comparisonFilter === "discrepancy") return m.hasDiscrepancy;
+                        if (comparisonFilter === "matched") return !m.hasDiscrepancy;
+                        return true;
+                      })
+                      .map((m, idx) => (
+                        <div key={m.id || idx} className={`rounded-xl border p-4 ${isLight ? "bg-white border-slate-200" : "bg-slate-900/60 border-slate-800"} ${m.hasDiscrepancy ? (isLight ? "border-amber-300 bg-amber-50/30" : "border-amber-500/30 bg-amber-950/20") : ""}`}>
+                          <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className={`text-sm font-mono ${isLight ? "text-slate-600" : "text-slate-400"}`}>{m.time}</span>
+                              <span className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-slate-100"}`}>{m.homeTeam} vs {m.awayTeam}</span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              {m.status === "UNMATCHED_ONLINE" ? (
+                                <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${isLight ? "bg-slate-100 text-slate-600 border-slate-300" : "bg-slate-800 text-slate-300 border-slate-700"}`}>
+                                  {language === "mm" ? "မတွေ့ပါ" : "Unmatched"}
+                                </span>
+                              ) : m.hasDiscrepancy ? (
+                                <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${warnChip}`}>
+                                  {language === "mm" ? "ကြေးဟ" : "Discrepant"}
+                                </span>
+                              ) : (
+                                <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${goodChip}`}>
+                                  {language === "mm" ? "တူညီ" : "Matched"}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                            <div className={`rounded-lg p-3 ${isLight ? "bg-emerald-50 border border-emerald-200" : "bg-emerald-500/10 border border-emerald-500/30"}`}>
+                              <div className={`text-xs font-semibold uppercase tracking-wide mb-2 ${isLight ? "text-emerald-700" : "text-emerald-400"}`}>Local Baseline</div>
+                              <div className="space-y-1 text-sm">
+                                <div className="flex items-center justify-between"><span className={`font-bold ${goodText}`}>Body:</span><span className={`font-mono ${isLight ? "text-slate-900" : "text-slate-100"}`}>{m.local?.handicap || "-"}</span></div>
+                                <div className={`text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}>အိမ် {m.local?.homeOdds || m.local?.handicap || "-"} / ဧည့် {m.local?.awayOdds || "-"}</div>
+                                {(m.local?.goalLine || m.local?.goalDown) && <div className={`text-xs mt-1 ${warnText}`}>G ↑: {m.local?.goalLine || "-"} / G ↓: {m.local?.goalDown || "-"}</div>}
+                              </div>
+                            </div>
+                            <div className={`rounded-lg p-3 ${isLight ? "bg-sky-50 border border-sky-200" : "bg-sky-500/10 border border-sky-500/30"}`}>
+                              <div className={`text-xs font-semibold uppercase tracking-wide mb-2 ${isLight ? "text-sky-700" : "text-sky-400"}`}>Online Website</div>
+                              <div className="space-y-1 text-sm">
+                                <div className="flex items-center justify-between"><span className="font-bold text-sky-500">Body:</span><span className={`font-mono ${isLight ? "text-slate-900" : "text-slate-100"}`}>{m.online?.handicap || "-"}</span></div>
+                                <div className={`text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}>အိမ် {m.online?.homeOdds || "-"} / ဧည့် {m.online?.awayOdds || "-"}</div>
+                                {(m.online?.goalLine || m.online?.goalDown || m.online?.overOdds || m.online?.underOdds) && <div className={`text-xs mt-1 ${warnText}`}>G: {m.online?.goalLine || "-"}{(m.online?.overOdds || m.online?.underOdds) && ` (↑${m.online?.overOdds || "-"} / ↓${m.online?.underOdds || "-"})`}</div>}
+                              </div>
+                            </div>
+                          </div>
+                          <div>
+                            <div className={`text-xs font-semibold uppercase tracking-wide mb-2 ${isLight ? "text-slate-600" : "text-slate-400"}`}>{language === "mm" ? "သုံးသပ်ချက်" : "Analysis"}</div>
+                            {(() => {
+                              const badges = resolveWaterBadges(m, language);
+                              if (badges.length === 0) return null;
+                              return (
+                                <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+                                  {badges.map((badge, bIdx) => (
+                                    <span key={bIdx} title={badge.sub || undefined} className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-mono font-bold border ${badge.tone === "online" ? (isLight ? "bg-sky-50 text-sky-700 border-sky-200" : "bg-sky-500/15 text-sky-300 border-sky-500/30") : badge.tone === "local" ? (isLight ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30") : badge.tone === "flip" ? (isLight ? "bg-red-50 text-red-700 border-red-200" : "bg-red-500/15 text-red-300 border-red-500/30") : (isLight ? "bg-slate-100 text-slate-600 border-slate-200" : "bg-slate-800 text-slate-300 border-slate-700")}`}>
+                                      <span className="font-sans font-semibold">{badge.label}</span>
+                                      <span>{badge.value}</span>
+                                      {badge.sub && <span className="opacity-70 font-normal text-[11px]">({badge.sub})</span>}
+                                    </span>
+                                  ))}
+                                </div>
+                              );
+                            })()}
+                            <div className={`text-sm ${isLight ? "text-slate-700" : "text-slate-200"}`}>{m.discrepancyNote || "-"}</div>
+                          </div>
+                        </div>
+                      ))}
                   </div>
                 </div>
               )}
@@ -4891,7 +5332,7 @@ export default function App() {
             <div className="space-y-6 animate-fadeIn">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className={`font-bold text-base ${isLight ? "text-slate-900" : "text-white"}`}>
+                  <h2 className={`font-bold text-lg md:text-base ${isLight ? "text-slate-900" : "text-white"}`}>
                     {t("history")}
                   </h2>
                   <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
@@ -4960,7 +5401,7 @@ export default function App() {
                   </span>
                   <button
                     onClick={() => setHistoryQuery("")}
-                    className={`shrink-0 rounded-md px-2 py-1 text-xs font-bold transition ${
+                    className={`inline-flex min-h-11 md:min-h-0 shrink-0 items-center justify-center rounded-md px-2.5 py-1 text-xs font-bold transition ${
                       isLight
                         ? "text-emerald-700 hover:bg-emerald-50"
                         : "text-emerald-400 hover:bg-emerald-500/10"
@@ -4973,7 +5414,7 @@ export default function App() {
 
               {visibleHistory.length === 0 ? (
                 <div
-                  className={`text-center py-20 rounded-2xl border ${
+                  className={`text-center py-12 sm:py-20 rounded-2xl border ${
                     isLight ? "bg-white border-slate-200" : "bg-slate-900/40 border-slate-800"
                   }`}
                 >
@@ -4991,12 +5432,12 @@ export default function App() {
                   {visibleHistory.map((h) => (
                     <div
                       key={h.id}
-                      className={`border rounded-2xl p-6 shadow-md space-y-3 ${
+                      className={`border rounded-2xl p-4 sm:p-6 shadow-md space-y-3 ${
                         isLight ? "bg-white border-slate-200" : "bg-slate-900/70 border-slate-800"
                       }`}
                     >
                       <div
-                        className={`flex items-center justify-between pb-3 border-b ${
+                        className={`flex flex-wrap items-center justify-between gap-2 pb-3 border-b ${
                           isLight ? "border-slate-200" : "border-slate-800"
                         }`}
                       >
@@ -5017,7 +5458,7 @@ export default function App() {
                             setOnlineScanned(h.onlineScanned || []);
                             setActiveTab("compare");
                           }}
-                          className={`px-4 py-2 rounded-xl ${isLight ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100" : "bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20"} text-sm font-medium`}
+                          className={`inline-flex min-h-11 md:min-h-0 items-center justify-center px-4 py-2 rounded-xl ${isLight ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100" : "bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20"} text-sm font-medium`}
                         >
                           {t("viewTable")}
                         </button>
@@ -5035,7 +5476,7 @@ export default function App() {
             <div className="space-y-5 animate-fadeIn max-w-5xl mx-auto">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h2 className={`font-bold text-base ${isLight ? "text-slate-900" : "text-white"}`}>
+                  <h2 className={`font-bold text-lg md:text-base ${isLight ? "text-slate-900" : "text-white"}`}>
                     {language === "mm" ? "အသင်းနာမည်များ" : "Team Names"}
                   </h2>
                   <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
@@ -5049,7 +5490,7 @@ export default function App() {
                     type="button"
                     onClick={() => void syncTeamNames(true)}
                     disabled={registryLoading}
-                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition disabled:opacity-60 disabled:cursor-wait"
+                    className="flex min-h-11 md:min-h-0 items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition disabled:opacity-60 disabled:cursor-wait"
                   >
                     <RefreshCw className={`w-4 h-4 ${registryLoading ? "animate-spin" : ""}`} />
                     {registryLoading
@@ -5069,7 +5510,7 @@ export default function App() {
                 }`}
               >
                 <div>
-                  <h3 className={`text-sm font-bold flex items-center gap-2 ${isLight ? "text-slate-900" : "text-white"}`}>
+                  <h3 className={`text-base md:text-sm font-bold flex items-center gap-2 ${isLight ? "text-slate-900" : "text-white"}`}>
                     <Sparkles className="w-4 h-4 text-emerald-500" />
                     {language === "mm" ? "AI ဖြင့် အသင်းစာရင်း ပြုစုရန်" : "Build a team list with AI"}
                   </h3>
@@ -5120,7 +5561,7 @@ export default function App() {
                         aria-label={language === "mm" ? "ရာသီ ရွေးချယ်ရန်" : "Select season"}
                         aria-expanded={teamSeasonMenuOpen}
                         onClick={() => setTeamSeasonMenuOpen((open) => !open)}
-                        className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-sm text-left focus:outline-none focus:ring-1 focus:ring-emerald-400 ${
+                        className={`flex min-h-11 md:min-h-0 w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-sm text-left focus:outline-none focus:ring-1 focus:ring-emerald-400 ${
                           isLight ? "bg-white border-slate-300 text-slate-900" : "bg-slate-950 border-slate-700 text-slate-100"
                         }`}
                       >
@@ -5146,7 +5587,7 @@ export default function App() {
                                     role="option"
                                     aria-selected={active}
                                     onClick={() => { setTeamListSeason(season); setTeamSeasonMenuOpen(false); setTeamSaveMessage(null); }}
-                                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-sm tabular-nums ${
+                                    className={`flex min-h-11 md:min-h-0 w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-sm tabular-nums ${
                                       active
                                         ? isLight ? "bg-emerald-50 text-emerald-700 font-semibold" : "bg-emerald-500/15 text-emerald-300 font-semibold"
                                         : isLight ? "text-slate-700 hover:bg-slate-100" : "text-slate-200 hover:bg-slate-800"
@@ -5171,7 +5612,7 @@ export default function App() {
                     type="button"
                     onClick={() => { setTeamGenerationError(null); void generateTeamSuggestions(); }}
                     disabled={teamGenerationLoading || !teamListLeague.trim()}
-                    className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition disabled:opacity-50 disabled:cursor-wait"
+                    className="flex min-h-11 md:min-h-0 items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition disabled:opacity-50 disabled:cursor-wait"
                   >
                     <Sparkles className={`w-4 h-4 ${teamGenerationLoading ? "animate-pulse" : ""}`} />
                     {teamGenerationLoading
@@ -5187,7 +5628,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => { setTeamGenerationError(null); window.setTimeout(() => void generateTeamSuggestions("openrouter"), 0); }}
-                        className="mt-1.5 text-xs font-bold underline underline-offset-2"
+                        className="mt-1.5 inline-flex min-h-11 md:min-h-0 items-center text-xs font-bold underline underline-offset-2"
                       >
                         {language === "mm" ? "OpenRouter နဲ့ ထပ်စမ်းရန်" : "Try with OpenRouter"}
                       </button>
@@ -5221,7 +5662,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => { setTeamSaveMessage(null); setTeamSuggestions((current) => [...current, { name: "", burmese: "", aliases: [] }]); }}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold ${isLight ? "border-slate-300 text-slate-700 hover:bg-slate-100" : "border-slate-700 text-slate-200 hover:bg-slate-800"}`}
+                        className={`inline-flex min-h-11 md:min-h-0 items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold ${isLight ? "border-slate-300 text-slate-700 hover:bg-slate-100" : "border-slate-700 text-slate-200 hover:bg-slate-800"}`}
                       >
                         <Plus className="w-3.5 h-3.5" />
                         {language === "mm" ? "အသင်းထည့်ရန်" : "Add team"}
@@ -5276,7 +5717,7 @@ export default function App() {
                                 type="button"
                                 onClick={() => { setTeamSaveMessage(null); setTeamSuggestions((current) => current.filter((_, itemIndex) => itemIndex !== index)); }}
                                 aria-label={language === "mm" ? "အသင်းကို ဖယ်ရှားရန်" : "Remove team"}
-                                className={`mt-1 shrink-0 rounded-md p-1.5 opacity-50 transition hover:opacity-100 group-hover:opacity-100 ${
+                                className={`mt-1 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md p-1.5 opacity-50 transition md:h-auto md:w-auto hover:opacity-100 group-hover:opacity-100 ${
                                   isLight ? "text-slate-400 hover:bg-red-50 hover:text-red-600" : "text-slate-500 hover:bg-red-500/10 hover:text-red-400"
                                 }`}
                               >
@@ -5291,7 +5732,7 @@ export default function App() {
                               {team.aliases.map((alias) => (
                                 <span
                                   key={alias}
-                                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs ${
+                                  className={`inline-flex items-center gap-1 rounded-full px-2 max-md:py-1 text-xs ${
                                     isLight ? "bg-amber-50 text-amber-800" : "bg-amber-500/10 text-amber-300"
                                   }`}
                                 >
@@ -5300,7 +5741,7 @@ export default function App() {
                                     type="button"
                                     onClick={() => { setTeamSaveMessage(null); setTeamSuggestions((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, aliases: item.aliases.filter((value) => value !== alias) } : item)); }}
                                     aria-label={language === "mm" ? `${alias} ကို ဖယ်ရှားရန်` : `Remove ${alias}`}
-                                    className="opacity-60 transition hover:opacity-100"
+                                    className="inline-flex h-11 w-11 -my-2.5 items-center justify-center opacity-60 transition hover:opacity-100 md:my-0 md:h-auto md:w-auto"
                                   >
                                     <X className="w-3 h-3" />
                                   </button>
@@ -5328,7 +5769,7 @@ export default function App() {
                         type="button"
                         onClick={() => { setTeamSaveError(null); setTeamSaveDialogOpen(true); }}
                         disabled={!teamSuggestionsLeague.trim() || !teamSuggestions.length || teamSaveLoading || teamSaveFocused}
-                        className="flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-blue-600 hover:bg-blue-500 text-white transition disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="flex min-h-11 md:min-h-0 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-blue-600 hover:bg-blue-500 text-white transition disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         <CheckCheck className="w-4 h-4" />
                         {language === "mm" ? "စစ်ဆေးပြီး Sheet သိမ်းရန်" : "Review & save to Sheet"}
@@ -5344,10 +5785,10 @@ export default function App() {
                     role="dialog"
                     aria-modal="true"
                     aria-labelledby="team-save-title"
-                    className={`w-full max-w-md rounded-2xl border p-5 shadow-2xl space-y-4 ${isLight ? "bg-white border-slate-200" : "bg-slate-900 border-slate-700"}`}
+                    className={`w-full max-w-md rounded-2xl border p-4 sm:p-5 shadow-2xl space-y-4 ${isLight ? "bg-white border-slate-200" : "bg-slate-900 border-slate-700"}`}
                   >
                     <div>
-                      <h3 id="team-save-title" className={`font-bold ${isLight ? "text-slate-900" : "text-white"}`}>
+                      <h3 id="team-save-title" className={`text-lg md:text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>
                         {language === "mm" ? "Google Sheet ထဲ သိမ်းရန် အတည်ပြုပါ" : "Confirm saving to Google Sheet"}
                       </h3>
                       <p className={`mt-1 text-sm ${isLight ? "text-slate-600" : "text-slate-300"}`}>
@@ -5413,7 +5854,7 @@ export default function App() {
                               key={mode}
                               type="button"
                               onClick={() => changeTeamSaveMode(mode)}
-                              className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                              className={`inline-flex min-h-11 md:min-h-0 items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
                                 effectiveTeamSaveMode === mode
                                   ? isLight
                                     ? "border-blue-500 bg-blue-50 text-blue-700"
@@ -5457,7 +5898,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => void handleCopyTeamSuggestionsCsv()}
-                        className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold border ${isLight ? "border-slate-300 text-slate-700 hover:bg-slate-100" : "border-slate-700 text-slate-200 hover:bg-slate-800"}`}
+                        className={`inline-flex min-h-11 md:min-h-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold border ${isLight ? "border-slate-300 text-slate-700 hover:bg-slate-100" : "border-slate-700 text-slate-200 hover:bg-slate-800"}`}
                       >
                         {copiedSheetCsv ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                         {copiedSheetCsv
@@ -5469,7 +5910,7 @@ export default function App() {
                           type="button"
                           onClick={() => { setTeamSaveDialogOpen(false); setTeamSaveToken(""); setTeamSaveError(null); }}
                           disabled={teamSaveLoading}
-                          className={`rounded-xl px-3.5 py-2 text-sm font-semibold border ${isLight ? "border-slate-300 text-slate-700 hover:bg-slate-100" : "border-slate-700 text-slate-200 hover:bg-slate-800"}`}
+                          className={`inline-flex min-h-11 md:min-h-0 items-center justify-center rounded-xl px-3.5 py-2 text-sm font-semibold border ${isLight ? "border-slate-300 text-slate-700 hover:bg-slate-100" : "border-slate-700 text-slate-200 hover:bg-slate-800"}`}
                         >
                           {language === "mm" ? "မသိမ်းတော့ပါ" : "Cancel"}
                         </button>
@@ -5477,7 +5918,7 @@ export default function App() {
                           type="button"
                           onClick={() => void saveApprovedTeamSuggestions()}
                           disabled={teamSaveLoading || teamSaveFocused}
-                          className="rounded-xl px-3.5 py-2 text-sm font-bold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
+                          className="inline-flex min-h-11 md:min-h-0 items-center justify-center rounded-xl px-3.5 py-2 text-sm font-bold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
                         >
                           {teamSaveLoading
                             ? language === "mm" ? "သိမ်းနေသည်…" : "Saving…"
@@ -5608,7 +6049,7 @@ export default function App() {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                   <div>
-                    <h3 className={`text-sm font-bold flex items-center gap-2 ${isLight ? "text-slate-900" : "text-white"}`}>
+                    <h3 className={`text-base md:text-sm font-bold flex items-center gap-2 ${isLight ? "text-slate-900" : "text-white"}`}>
                       <ShieldAlert className={`w-4 h-4 ${missingTeams.length ? warnText : goodText}`} />
                       {language === "mm" ? "Registry ထဲ မပါသေးသော အသင်းများ" : "Missing teams"}
                       <span
@@ -5629,7 +6070,7 @@ export default function App() {
                     type="button"
                     onClick={() => void handleCopyMissingTeams()}
                     disabled={!missingTeams.length}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                    className={`flex min-h-11 md:min-h-0 items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition disabled:opacity-40 disabled:cursor-not-allowed ${
                       isLight
                         ? "border-slate-300 text-slate-700 hover:bg-slate-100"
                         : "border-slate-700 text-slate-200 hover:bg-slate-800"
@@ -5705,7 +6146,7 @@ export default function App() {
                     placeholder={
                       language === "mm" ? "အသင်းနာမည် / alias ရှာရန်" : "Search team or alias"
                     }
-                    className={`w-full text-sm rounded-xl pl-9 pr-9 py-2 border focus:outline-none focus:ring-1 focus:ring-emerald-400 ${
+                    className={`w-full min-h-11 md:min-h-0 text-sm rounded-xl pl-9 pr-12 md:pr-9 py-2 border focus:outline-none focus:ring-1 focus:ring-emerald-400 ${
                       isLight
                         ? "bg-white border-slate-300 text-slate-900"
                         : "bg-slate-950 border-slate-700 text-slate-100"
@@ -5716,7 +6157,7 @@ export default function App() {
                       type="button"
                       onClick={() => setTeamSearch("")}
                       title={language === "mm" ? "ရှာဖွေမှု ရှင်းရန်" : "Clear search"}
-                      className={`absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg transition ${
+                      className={`absolute right-1 top-1/2 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-lg transition md:right-2 md:h-auto md:w-auto md:p-1 ${
                         isLight ? "text-slate-400 hover:bg-slate-100" : "text-slate-500 hover:bg-slate-800"
                       }`}
                     >
@@ -5740,7 +6181,7 @@ export default function App() {
                     type="button"
                     onClick={() => changeTeamView("list")}
                     title={language === "mm" ? "စာရင်းပုံစံ" : "List view"}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                    className={`flex min-h-11 md:min-h-0 items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
                       teamViewMode === "list"
                         ? "bg-emerald-500 text-slate-950"
                         : isLight
@@ -5755,7 +6196,7 @@ export default function App() {
                     type="button"
                     onClick={() => changeTeamView("grid")}
                     title={language === "mm" ? "ဇယားကွက်ပုံစံ" : "Grid view"}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                    className={`flex min-h-11 md:min-h-0 items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
                       teamViewMode === "grid"
                         ? "bg-emerald-500 text-slate-950"
                         : isLight
@@ -5790,7 +6231,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => setActiveTeamLeague(group.league)}
-                          className={`flex items-center gap-1 text-xs font-medium transition ${
+                          className={`inline-flex min-h-11 md:min-h-0 items-center gap-1 px-1 text-xs font-medium transition ${
                             isLight ? "text-emerald-700 hover:text-emerald-900" : "text-emerald-400 hover:text-emerald-300"
                           }`}
                         >
@@ -5798,7 +6239,7 @@ export default function App() {
                           <ChevronRight className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      <div key={teamViewMode} className="fade-swap grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2">
+                      <div key={teamViewMode} className="fade-swap grid grid-cols-1 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-2">
                         {group.teams.map((team, index) => (
                           <TeamDisplay
                             key={`${team.name}-${index}`}
@@ -5828,7 +6269,7 @@ export default function App() {
                     key={teamViewMode}
                     className={`fade-swap ${
                       teamViewMode === "grid"
-                        ? "grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2"
+                        ? "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-4 gap-2"
                         : "space-y-2"
                     }`}
                   >
@@ -5897,7 +6338,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setActiveTeamLeague("")}
-                        className={`flex items-center gap-1.5 text-sm font-medium transition ${
+                        className={`inline-flex min-h-11 md:min-h-0 items-center gap-1.5 text-sm font-medium transition ${
                           isLight ? "text-slate-500 hover:text-slate-800" : "text-slate-400 hover:text-slate-100"
                         }`}
                       >
@@ -5915,7 +6356,7 @@ export default function App() {
                   </div>
 
                   <div
-                    className={`border rounded-2xl p-5 space-y-4 shadow-md ${
+                    className={`border rounded-2xl p-4 sm:p-5 space-y-4 shadow-md ${
                       isLight ? "bg-white border-slate-200" : "bg-slate-900/60 border-slate-800"
                     }`}
                   >
@@ -5944,7 +6385,7 @@ export default function App() {
                       <div
                         key={teamViewMode}
                         className={`fade-swap ${
-                          teamViewMode === "grid" ? "grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2" : "space-y-2"
+                          teamViewMode === "grid" ? "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-2" : "space-y-2"
                         }`}
                       >
                         {filteredLeagueGroups[0].teams.map((team, index) => (
@@ -5969,9 +6410,9 @@ export default function App() {
 
 
           {activeTab === "settings" && (
-            <div className="space-y-6 animate-fadeIn max-w-2xl mx-auto">
+            <div className="space-y-6 animate-fadeIn max-w-4xl mx-auto">
               <div>
-                <h2 className={`font-bold text-base ${isLight ? "text-slate-900" : "text-white"}`}>
+                <h2 className={`font-bold text-lg md:text-base ${isLight ? "text-slate-900" : "text-white"}`}>
                   {t("settings")}
                 </h2>
                 <p className={`text-sm ${isLight ? "text-slate-500" : "text-slate-400"}`}>
@@ -5982,13 +6423,13 @@ export default function App() {
               </div>
 
               <div
-                className={`border rounded-2xl p-6 space-y-6 shadow-md ${
+                className={`border rounded-2xl p-4 sm:p-6 space-y-4 sm:space-y-6 shadow-md ${
                   isLight ? "bg-white border-slate-200" : "bg-slate-900/60 border-slate-800"
                 }`}
               >
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">
-                    <h3 className={`text-sm font-bold flex items-center gap-2 ${goodText}`}>
+                    <h3 className={`text-base md:text-sm font-bold flex items-center gap-2 ${goodText}`}>
                       <Key className="w-4 h-4" />
                       AI API Provider & Key
                     </h3>
@@ -6007,7 +6448,7 @@ export default function App() {
                     >
                       {t("apiProviderLabel")}
                     </label>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3">
                       <button
                         type="button"
                         onClick={() => {
@@ -6074,7 +6515,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => setShowApiKey(!showApiKey)}
-                          className={`absolute right-2.5 top-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg text-xs font-medium ${
+                          className={`absolute right-2 top-1/2 inline-flex min-h-11 min-w-11 justify-center -translate-y-1/2 items-center rounded-lg px-2.5 py-1 text-xs font-medium md:right-2.5 md:min-h-0 md:min-w-0 ${
                             isLight
                               ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
                               : "bg-slate-800 text-slate-300 hover:bg-slate-700"
@@ -6190,7 +6631,7 @@ export default function App() {
                                       onClick={() => openEditConnectionForm(connection)}
                                       title={language === "mm" ? "ပြင်ဆင်ရန်" : "Edit connection"}
                                       aria-label={language === "mm" ? "ပြင်ဆင်ရန်" : "Edit connection"}
-                                      className={`p-1.5 rounded-lg transition ${
+                                      className={`inline-flex h-10 w-10 items-center justify-center rounded-lg p-1.5 transition md:h-auto md:w-auto ${
                                         isLight
                                           ? "text-slate-600 hover:bg-slate-200"
                                           : "text-slate-300 hover:bg-slate-800"
@@ -6203,7 +6644,7 @@ export default function App() {
                                       onClick={() => handleRemoveConnection(connection.id)}
                                       title={language === "mm" ? "ဖျက်ရန်" : "Remove connection"}
                                       aria-label={language === "mm" ? "ဖျက်ရန်" : "Remove connection"}
-                                      className={`p-1.5 rounded-lg transition ${
+                                      className={`inline-flex h-10 w-10 items-center justify-center rounded-lg p-1.5 transition md:h-auto md:w-auto ${
                                         isLight
                                           ? "text-red-500 hover:bg-red-50"
                                           : "text-red-400 hover:bg-red-500/10"
@@ -6294,7 +6735,7 @@ export default function App() {
                               type="button"
                               onClick={closeConnectionForm}
                               aria-label={language === "mm" ? "မသိမ်းတော့ပါ" : "Close"}
-                              className={`p-1 rounded-lg ${
+                              className={`inline-flex h-11 w-11 items-center justify-center rounded-lg p-1 md:h-auto md:w-auto ${
                                 isLight
                                   ? "text-slate-500 hover:bg-slate-200"
                                   : "text-slate-400 hover:bg-slate-800"
@@ -6329,7 +6770,7 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => setShowApiKey(!showApiKey)}
-                                className={`absolute right-2 top-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg text-xs font-medium ${
+                                className={`absolute right-2 top-1/2 inline-flex min-h-11 min-w-11 justify-center -translate-y-1/2 items-center rounded-lg px-2.5 py-1 text-xs font-medium md:min-h-0 md:min-w-0 ${
                                   isLight
                                     ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
                                     : "bg-slate-800 text-slate-300 hover:bg-slate-700"
@@ -6496,7 +6937,7 @@ export default function App() {
                                     <button
                                       type="button"
                                       onClick={() => setModelVisionOnly(false)}
-                                      className={`px-2.5 py-1 rounded-md transition ${
+                                      className={`inline-flex min-h-11 md:min-h-0 items-center px-2.5 py-1 rounded-md transition ${
                                         !modelVisionOnly
                                           ? "bg-emerald-500 text-slate-950"
                                           : isLight
@@ -6509,7 +6950,7 @@ export default function App() {
                                     <button
                                       type="button"
                                       onClick={() => setModelVisionOnly(true)}
-                                      className={`px-2.5 py-1 rounded-md transition ${
+                                      className={`inline-flex min-h-11 md:min-h-0 items-center px-2.5 py-1 rounded-md transition ${
                                         modelVisionOnly
                                           ? "bg-sky-500 text-slate-950"
                                           : isLight
@@ -6545,7 +6986,7 @@ export default function App() {
                                               setModelPickerOpen(false);
                                             }
                                           }}
-                                          className={`w-full flex items-center justify-between gap-2 text-left px-3 py-2 rounded-lg text-sm font-mono transition ${
+                                          className={`flex min-h-11 md:min-h-0 w-full items-center justify-between gap-2 text-left px-3 py-2 rounded-lg text-sm font-mono transition ${
                                             selected
                                               ? isLight
                                                 ? "bg-emerald-100 text-emerald-800"
@@ -6673,7 +7114,7 @@ export default function App() {
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between gap-3 pt-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 pt-2">
                     <button
                       type="button"
                       onClick={handleTestConnection}
@@ -6693,7 +7134,7 @@ export default function App() {
                         ? "ချိတ်ဆက်မှု စမ်းသပ်ရန်"
                         : "Test Connection"}
                     </button>
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                       <button
                         type="button"
                         onClick={handleCancelApiSettings}
@@ -6720,11 +7161,11 @@ export default function App() {
                 <hr className={isLight ? "border-slate-200" : "border-slate-800"} />
 
                 <div className="space-y-3">
-                  <h3 className={`text-sm font-bold flex items-center gap-2 ${goodText}`}>
+                  <h3 className={`text-base md:text-sm font-bold flex items-center gap-2 ${goodText}`}>
                     <Globe className="w-4 h-4" />
                     {t("languageLabel")}
                   </h3>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3">
                     <button
                       onClick={() => saveSettings({ language: "mm" })}
                       className={`p-3.5 rounded-xl border text-sm font-semibold transition ${
@@ -6755,11 +7196,11 @@ export default function App() {
                 <hr className={isLight ? "border-slate-200" : "border-slate-800"} />
 
                 <div className="space-y-3">
-                  <h3 className={`text-sm font-bold flex items-center gap-2 ${goodText}`}>
+                  <h3 className={`text-base md:text-sm font-bold flex items-center gap-2 ${goodText}`}>
                     <Zap className="w-4 h-4" />
                     {t("scanModeLabel")}
                   </h3>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     {(
                       [
                         { key: "fast", label: t("scanModeFast") },
@@ -6790,7 +7231,7 @@ export default function App() {
                 <hr className={isLight ? "border-slate-200" : "border-slate-800"} />
 
                 <div className="space-y-3">
-                  <h3 className={`text-sm font-bold flex items-center gap-2 ${goodText}`}>
+                  <h3 className={`text-base md:text-sm font-bold flex items-center gap-2 ${goodText}`}>
                     {theme === "dark" ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
                     {t("themeLabel")}
                   </h3>

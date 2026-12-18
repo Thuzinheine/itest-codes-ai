@@ -318,3 +318,40 @@ strong {
   background: rgba(100, 116, 139, 0.5);
   border-radius: 9999px;
 }
+
+/* ------------------------------------------------------------------ *
+ * Phone ergonomics (below md = 768px)
+ *
+ * The shell is designed at desktop density first. Phones get:
+ *   · 16px form controls — iOS Safari zooms the whole viewport when a
+ *     focused input/select/textarea is smaller than 16px.
+ *   · a 44px minimum touch target on the shared button token (.h-btn /
+ *     .w-btn) so icon and action buttons stay finger-sized.
+ *   · one-step larger fine print: 10px/11px labels were sized for the
+ *     dense desktop sheet and are hard to read on a phone.
+ * Desktop rules above are untouched because everything here is scoped.
+ * ------------------------------------------------------------------ */
+@media (max-width: 767px) {
+  .text-\[10px\] {
+    font-size: 0.6875rem; /* 11px */
+  }
+  .text-\[11px\] {
+    font-size: 0.75rem; /* 12px */
+  }
+  .text-\[13px\] {
+    font-size: 0.875rem; /* 14px */
+  }
+
+  .h-btn {
+    height: 2.75rem; /* 44px touch target */
+  }
+  .w-btn {
+    width: 2.75rem;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}

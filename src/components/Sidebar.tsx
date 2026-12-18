@@ -129,7 +129,7 @@ export function Sidebar({
 
   /** Display is set per button: a base `inline-flex` here would beat `hidden`
    *  and leak the desktop toggle onto mobile. */
-  const toggleButton = `group relative h-10 w-10 items-center justify-center rounded-lg shrink-0 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+  const toggleButton = `group relative h-11 w-11 md:h-10 md:w-10 items-center justify-center rounded-lg shrink-0 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
     isLight
       ? "text-slate-500 hover:bg-slate-100 hover:text-slate-800"
       : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"

@@ -157,7 +157,7 @@ export function GlobalSearch({
         onFocus={() => setOpen(true)}
         onKeyDown={handleKeyDown}
         placeholder={language === "mm" ? "တစ်ခုခု ရှာရန်…" : "Search…"}
-        className={`h-btn w-full rounded-btn border pl-9 pr-9 text-sm outline-none transition ${fieldLook}`}
+        className={`h-11 md:h-btn w-full rounded-btn border pl-9 pr-11 md:pr-9 text-sm outline-none transition ${fieldLook}`}
       />
       {query && (
         <button
@@ -168,7 +168,7 @@ export function GlobalSearch({
             inputRef.current?.focus();
           }}
           aria-label={language === "mm" ? "ရှာစကား ရှင်းမည်" : "Clear search"}
-          className={`absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 transition ${
+          className={`absolute right-1 top-1/2 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-lg transition md:right-1.5 md:h-auto md:w-auto md:p-1.5 ${
             isLight ? "text-slate-400 hover:bg-slate-100 hover:text-slate-700" : "text-slate-500 hover:bg-slate-800 hover:text-slate-200"
           }`}
         >
@@ -197,7 +197,7 @@ export function GlobalSearch({
                   aria-selected={selected}
                   onMouseEnter={() => setActive(index)}
                   onClick={() => choose(hit)}
-                  className={`flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition ${
+                  className={`flex min-h-11 w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition md:min-h-0 ${
                     selected
                       ? isLight
                         ? "bg-slate-100"
