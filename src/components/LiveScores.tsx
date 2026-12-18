@@ -1,0 +1,538 @@
+/**
+ * Live scores page.
+ *
+ * One call to `/api/live-scores` per day, then everything else is local: the
+ * competition picker and the team search filter the same array, so typing never
+ * hits the network. While any match is in play the page refreshes itself every
+ * 60s, but only while the tab is visible — a backgrounded phone should not keep
+ * a radio awake fetching scores nobody is looking at.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  Radio,
+  RefreshCw,
+  Search,
+  Trophy,
+  WifiOff,
+  X,
+} from "lucide-react";
+import { apiFetch } from "../lib/apiFetch";
+import {
+  filterLiveMatches,
+  type LiveMatch,
+  type LiveScoresPayload,
+  type MatchStatus,
+} from "../../lib/livescores";
+
+interface LiveScoresProps {
+  isLight: boolean;
+  language: "mm" | "en";
+}
+
+/** Cached day payload plus the wall-clock time it was loaded. */
+interface DayState {
+  payload: LiveScoresPayload;
+  stale: boolean;
+  loadedAt: number;
+}
+
+const POLL_MS = 60_000;
+
+/** Local `YYYY-MM-DD`, so "today" is the user's today, not UTC's. */
+function localIsoDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function shiftDate(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const base = new Date(y, m - 1, d);
+  base.setDate(base.getDate() + days);
+  return localIsoDate(base);
+}
+
+/** "today" / "yesterday" / a weekday, in the user's language. */
+function describeDate(isoDate: string, language: "mm" | "en"): string {
+  const today = localIsoDate(new Date());
+  if (isoDate === today) return language === "mm" ? "ယနေ့" : "Today";
+  if (isoDate === shiftDate(today, -1)) return language === "mm" ? "မနေ့" : "Yesterday";
+  if (isoDate === shiftDate(today, 1)) return language === "mm" ? "မနက်ဖန်" : "Tomorrow";
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const date = new Date(y, m - 1, d);
+  return date.toLocaleDateString(language === "mm" ? "my-MM" : "en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+  });
+}
+
+/** 24h local time for the fixture, or "" when the feed had no kick-off. */
+function kickoffTime(iso: string | null, language: "mm" | "en"): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString(language === "mm" ? "my-MM" : "en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/**
+ * Sort key for the competition list: the competition of the most relevant match
+ * wins, so a league with a live game sits above one whose fixtures already ended.
+ */
+function leaguePriority(matches: LiveMatch[]): Map<string, number> {
+  const rank: Record<MatchStatus, number> = { live: 0, scheduled: 1, finished: 2, other: 3 };
+  const best = new Map<string, number>();
+  matches.forEach((match) => {
+    const value = rank[match.status];
+    const current = best.get(match.leagueId);
+    if (current === undefined || value < current) best.set(match.leagueId, value);
+  });
+  return best;
+}
+
+export function LiveScores({ isLight, language }: LiveScoresProps) {
+  const today = localIsoDate(new Date());
+  const [date, setDate] = useState(today);
+  const [days, setDays] = useState<Record<string, DayState>>({});
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [leagueId, setLeagueId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [liveOnly, setLiveOnly] = useState(false);
+  const requestId = useRef(0);
+
+  const copy = useMemo(
+    () => ({
+      title: language === "mm" ? "Live ရလဒ်" : "Live Scores",
+      subtitle:
+        language === "mm"
+          ? "ယနေ့နှင့် အနီးအနားရက်များရှိ ဘောလုံးပွဲ ရလဒ်များ"
+          : "Football results for today and nearby days",
+      today: language === "mm" ? "ယနေ့" : "Today",
+      retry: language === "mm" ? "ပြန်ကြိုးစားမည်" : "Retry",
+      refresh: language === "mm" ? "ပြန်လည်ဆွဲယူမည်" : "Refresh",
+      all: language === "mm" ? "အားလုံး" : "All",
+      liveOnly: language === "mm" ? "ကစားနေဆဲသာ" : "Live only",
+      searchPlaceholder: language === "mm" ? "အသင်းနာမည် ရှာရန်" : "Search team",
+      noMatches: language === "mm" ? "ဤရက်တွင် ပွဲမရှိပါ။" : "No fixtures on this day.",
+      noFilterMatch:
+        language === "mm" ? "ရှာဖွေမှုနှင့် ကိုက်ညီသော ပွဲ မရှိပါ။" : "No fixtures match your filter.",
+      live: language === "mm" ? "ကစားနေဆဲ" : "Live",
+      finished: language === "mm" ? "ပြီးဆုံး" : "Finished",
+      scheduled: language === "mm" ? "မစသေးပါ" : "Upcoming",
+      other: language === "mm" ? "အခြား" : "Other",
+      updating: language === "mm" ? "ဆွဲယူနေသည်…" : "Updating…",
+      updatedAgo: language === "mm" ? "မိနစ်" : "min ago",
+      staleNote:
+        language === "mm"
+          ? "ဆာဗာမှ ယာယီမရရှိသဖြင့် နောက်ဆုံးရရှိထားသော ဒေတာကို ပြသနေသည်။"
+          : "The score service is unreachable, showing the last data received.",
+      offline:
+        language === "mm"
+          ? "Live ရလဒ် ဆွဲယူ၍ မရပါ။ အင်တာနက်ချိတ်ဆက်မှုကို စစ်ပြီး ပြန်ကြိုးစားပါ။"
+          : "Could not load live scores. Check your connection and try again.",
+      count: language === "mm" ? "ပွဲ" : "fixtures",
+    }),
+    [language]
+  );
+
+  const load = useCallback(
+    async (targetDate: string, options: { silent?: boolean } = {}) => {
+      const ticket = ++requestId.current;
+      if (!options.silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const response = await apiFetch(`/api/live-scores?date=${targetDate}`);
+        const body = await response.json().catch(() => null);
+        // A newer day was picked while this was in flight; its answer wins.
+        if (ticket !== requestId.current) return;
+        if (!response.ok || !body?.ok) {
+          throw new Error(String(body?.error || copy.offline));
+        }
+        setDays((prev) => ({
+          ...prev,
+          [targetDate]: { payload: body as LiveScoresPayload, stale: Boolean(body.stale), loadedAt: Date.now() },
+        }));
+        setError(null);
+      } catch (err: any) {
+        if (ticket !== requestId.current) return;
+        // A silent refresh must not replace a good list with an error banner.
+        if (!options.silent) setError(String(err?.message || copy.offline));
+      } finally {
+        if (ticket === requestId.current) setLoading(false);
+      }
+    },
+    [copy.offline]
+  );
+
+  // Load whenever the day changes and the day is not already cached.
+  useEffect(() => {
+    if (days[date]) return;
+    void load(date);
+    // `days` is deliberately excluded: caching a day must not re-trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [date, load]);
+
+  const current = days[date];
+  const hasLive = Boolean(current?.payload.matches.some((match) => match.status === "live"));
+
+  // Self-refresh only while something is actually being played.
+  useEffect(() => {
+    if (!hasLive) return;
+    const tick = () => {
+      if (document.visibilityState !== "visible") return;
+      void load(date, { silent: true });
+    };
+    const timer = window.setInterval(tick, POLL_MS);
+    // Coming back to the tab should not wait for the next interval.
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [hasLive, date, load]);
+
+  const matches = current?.payload.matches ?? [];
+  const leagues = current?.payload.leagues ?? [];
+
+  /** Competition chips, ordered by how relevant their fixtures are right now. */
+  const leagueChips = useMemo(() => {
+    const priority = leaguePriority(matches);
+    const counts = new Map<string, number>();
+    matches.forEach((match) => counts.set(match.leagueId, (counts.get(match.leagueId) || 0) + 1));
+    return leagues
+      .filter((league) => (counts.get(league.id) || 0) > 0)
+      .map((league) => ({
+        ...league,
+        count: counts.get(league.id) || 0,
+        hasLive: matches.some((m) => m.leagueId === league.id && m.status === "live"),
+      }))
+      .sort((a, b) => {
+        const pa = priority.get(a.id) ?? 9;
+        const pb = priority.get(b.id) ?? 9;
+        if (pa !== pb) return pa - pb;
+        return a.name.localeCompare(b.name);
+      });
+  }, [leagues, matches]);
+
+  const visible = useMemo(
+    () => filterLiveMatches(matches, { leagueId, query, liveOnly }),
+    [matches, leagueId, query, liveOnly]
+  );
+
+  /** Group the filtered list for display, keeping the engine's ordering. */
+  const sections = useMemo(() => {
+    const byLeague = new Map<string, LiveMatch[]>();
+    visible.forEach((match) => {
+      const list = byLeague.get(match.leagueId);
+      if (list) list.push(match);
+      else byLeague.set(match.leagueId, [match]);
+    });
+    return leagueChips
+      .filter((league) => byLeague.has(league.id))
+      .map((league) => ({ league, matches: byLeague.get(league.id)! }));
+  }, [visible, leagueChips]);
+
+  const liveCount = matches.filter((match) => match.status === "live").length;
+
+  const card = isLight ? "bg-white border-slate-200" : "bg-slate-900 border-slate-800";
+  const muted = isLight ? "text-slate-500" : "text-slate-400";
+  const strong = isLight ? "text-slate-900" : "text-white";
+  const chipIdle = isLight
+    ? "bg-slate-100 text-slate-600 hover:bg-slate-200"
+    : "bg-slate-800/70 text-slate-300 hover:bg-slate-700";
+  const chipActive = "bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/25";
+
+  const statusPill = (match: LiveMatch) => {
+    if (match.status === "live") {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-600 tabular-nums">
+          <span className="relative flex h-1.5 w-1.5">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-70" />
+            <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-500" />
+          </span>
+          {match.statusLabel || copy.live}
+        </span>
+      );
+    }
+    if (match.status === "finished") {
+      return <span className={`text-[11px] font-semibold ${muted}`}>{copy.finished}</span>;
+    }
+    return <span className={`text-[11px] font-semibold tabular-nums ${muted}`}>{copy.scheduled}</span>;
+  };
+
+  const teamRow = (team: LiveMatch["home"], score: number | null, dimmed: boolean) => (
+    <div className={`flex items-center gap-2.5 ${dimmed ? "opacity-55" : ""}`}>
+      <span
+        aria-hidden="true"
+        className="h-6 w-1 shrink-0 rounded-full"
+        style={{ backgroundColor: team.color || (isLight ? "#cbd5e1" : "#334155") }}
+      />
+      <span className={`min-w-0 flex-1 truncate text-[15px] font-semibold ${strong}`}>{team.name}</span>
+      <span className={`w-6 shrink-0 text-right text-[15px] font-bold tabular-nums ${strong}`}>
+        {score === null ? "–" : score}
+      </span>
+    </div>
+  );
+
+  return (
+    <div className="space-y-5 animate-fadeIn">
+      {/* Heading + refresh */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className={`flex items-center gap-2 text-lg font-bold md:text-base ${strong}`}>
+            <Radio className="h-5 w-5 text-emerald-500" />
+            {copy.title}
+            {liveCount > 0 && (
+              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-600">
+                {liveCount} {copy.live}
+              </span>
+            )}
+          </h2>
+          <p className={`text-sm ${muted}`}>{copy.subtitle}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void load(date)}
+          disabled={loading}
+          aria-label={copy.refresh}
+          className={`inline-flex h-11 items-center gap-2 rounded-btn border px-btn-x text-sm font-semibold transition disabled:opacity-60 ${
+            isLight
+              ? "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+              : "border-slate-800 bg-slate-900 text-slate-200 hover:bg-slate-800"
+          }`}
+        >
+          {loading ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <RefreshCw className="h-4 w-4" />
+          )}
+          <span className="hidden sm:inline">{copy.refresh}</span>
+        </button>
+      </div>
+
+      {/* Day stepper: yesterday / today / tomorrow, then a date field for the rest */}
+      <div className={`flex flex-wrap items-center gap-2 rounded-2xl border p-2 ${card}`}>
+        <button
+          type="button"
+          onClick={() => setDate((d) => shiftDate(d, -1))}
+          aria-label={language === "mm" ? "ယမန်နေ့" : "Previous day"}
+          className={`inline-flex h-11 w-11 items-center justify-center rounded-xl transition ${chipIdle}`}
+        >
+          <ChevronLeft className="h-5 w-5" />
+        </button>
+        {[-1, 0, 1].map((offset) => {
+          const target = shiftDate(today, offset);
+          const active = date === target;
+          return (
+            <button
+              key={target}
+              type="button"
+              onClick={() => setDate(target)}
+              className={`h-11 rounded-xl px-3 text-sm font-bold transition ${
+                active ? chipActive : chipIdle
+              }`}
+            >
+              {describeDate(target, language)}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => setDate((d) => shiftDate(d, 1))}
+          aria-label={language === "mm" ? "နောက်နေ့" : "Next day"}
+          className={`inline-flex h-11 w-11 items-center justify-center rounded-xl transition ${chipIdle}`}
+        >
+          <ChevronRight className="h-5 w-5" />
+        </button>
+        <label
+          className={`ml-auto inline-flex h-11 min-w-[10rem] flex-1 items-center gap-2 rounded-xl px-3 text-sm sm:flex-none ${chipIdle}`}
+        >
+          <CalendarDays className="h-4 w-4" />
+          <input
+            type="date"
+            value={date}
+            onChange={(event) => event.target.value && setDate(event.target.value)}
+            className="h-full bg-transparent text-sm font-semibold outline-none"
+            style={{ color: "inherit", fontSize: "16px" }}
+            aria-label={language === "mm" ? "ရက်စွဲ ရွေးရန်" : "Pick a date"}
+          />
+        </label>
+      </div>
+
+      {/* Search + live-only filter */}
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <label
+          className={`flex h-11 min-w-0 flex-1 items-center gap-2 rounded-xl border px-3 ${
+            isLight ? "border-slate-200 bg-white" : "border-slate-800 bg-slate-900"
+          }`}
+        >
+          <Search className={`h-4 w-4 shrink-0 ${muted}`} />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={copy.searchPlaceholder}
+            inputMode="search"
+            className={`h-full w-full min-w-0 bg-transparent text-base outline-none ${strong}`}
+            style={{ fontSize: "16px" }}
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label={language === "mm" ? "ရှာဖွေမှု ရှင်းရန်" : "Clear search"}
+              className={`shrink-0 rounded-full p-1 ${chipIdle}`}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </label>
+        <button
+          type="button"
+          onClick={() => setLiveOnly((value) => !value)}
+          aria-pressed={liveOnly}
+          className={`inline-flex h-11 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
+            liveOnly ? chipActive : chipIdle
+          }`}
+        >
+          <Radio className="h-4 w-4" />
+          {copy.liveOnly}
+        </button>
+      </div>
+
+      {/* Competition chips — horizontally scrollable on a phone, never wrapping
+          into three rows that push the fixtures off the screen. */}
+      {leagueChips.length > 1 && (
+        <div className="-mx-shell px-shell flex gap-2 overflow-x-auto pb-1 md:mx-0 md:px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <button
+            type="button"
+            onClick={() => setLeagueId(null)}
+            className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-sm font-bold transition ${
+              leagueId === null ? chipActive : chipIdle
+            }`}
+          >
+            {copy.all}
+            <span className="tabular-nums opacity-70">{matches.length}</span>
+          </button>
+          {leagueChips.map((league) => (
+            <button
+              key={league.id}
+              type="button"
+              onClick={() => setLeagueId((id) => (id === league.id ? null : league.id))}
+              className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-sm font-bold transition ${
+                leagueId === league.id ? chipActive : chipIdle
+              }`}
+            >
+              {league.hasLive && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
+              <span className="max-w-[11rem] truncate">{league.name}</span>
+              <span className="tabular-nums opacity-70">{league.count}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {current?.stale && (
+        <div
+          className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+            isLight
+              ? "border-amber-300 bg-amber-50 text-amber-800"
+              : "border-amber-500/30 bg-amber-500/10 text-amber-300"
+          }`}
+        >
+          <WifiOff className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{copy.staleNote}</span>
+        </div>
+      )}
+
+      {/* Body */}
+      {loading && !current ? (
+        <div className={`flex flex-col items-center gap-3 rounded-2xl border px-4 py-16 ${card}`}>
+          <Loader2 className="h-6 w-6 animate-spin text-emerald-500" />
+          <span className={`text-sm ${muted}`}>{copy.updating}</span>
+        </div>
+      ) : error && !current ? (
+        <div className={`rounded-2xl border px-4 py-14 text-center ${card}`}>
+          <WifiOff className={`mx-auto mb-3 h-7 w-7 ${muted}`} />
+          <p className={`mx-auto mb-4 max-w-sm text-sm ${muted}`}>{error}</p>
+          <button
+            type="button"
+            onClick={() => void load(date)}
+            className="inline-flex h-11 items-center gap-2 rounded-btn bg-emerald-500 px-btn-x text-sm font-bold text-slate-950"
+          >
+            <RefreshCw className="h-4 w-4" />
+            {copy.retry}
+          </button>
+        </div>
+      ) : sections.length === 0 ? (
+        <div className={`rounded-2xl border px-4 py-14 text-center ${card}`}>
+          <Trophy className={`mx-auto mb-3 h-7 w-7 ${muted}`} />
+          <p className={`text-sm ${muted}`}>{matches.length === 0 ? copy.noMatches : copy.noFilterMatch}</p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {sections.map(({ league, matches: leagueMatches }) => (
+            <section key={league.id} className={`overflow-hidden rounded-2xl border ${card}`}>
+              <div
+                className={`flex items-center gap-2 border-b px-3.5 py-2.5 ${
+                  isLight ? "border-slate-200 bg-slate-50" : "border-slate-800 bg-slate-950/40"
+                }`}
+              >
+                <span className="min-w-0 flex-1 truncate text-[13px] font-bold uppercase tracking-wide opacity-90">
+                  {league.name}
+                </span>
+                {league.country && (
+                  <span className={`shrink-0 text-[11px] font-medium ${muted}`}>{league.country}</span>
+                )}
+                <span className={`shrink-0 text-[11px] font-semibold tabular-nums ${muted}`}>
+                  {league.count}
+                </span>
+              </div>
+              <ul className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
+                {leagueMatches.map((match) => {
+                  const homeWon =
+                    match.status === "finished" &&
+                    match.home.score !== null &&
+                    match.away.score !== null &&
+                    match.home.score > match.away.score;
+                  const awayWon =
+                    match.status === "finished" &&
+                    match.home.score !== null &&
+                    match.away.score !== null &&
+                    match.away.score > match.home.score;
+                  return (
+                    <li key={match.id} className="px-3.5 py-2.5">
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        {statusPill(match)}
+                        <span className={`text-[11px] font-semibold tabular-nums ${muted}`}>
+                          {kickoffTime(match.kickoff, language)}
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {teamRow(match.home, match.home.score, awayWon)}
+                        {teamRow(match.away, match.away.score, homeWon)}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ))}
+          <p className={`text-center text-[11px] ${muted}`}>
+            {visible.length} {copy.count} · {describeDate(date, language)}
+            {current ? ` · ${Math.max(0, Math.round((Date.now() - current.loadedAt) / 60000))} ${copy.updatedAgo}` : ""}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}

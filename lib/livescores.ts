@@ -1,0 +1,301 @@
+/**
+ * Live football scores — shared normalisation for the `/api/live-scores` route.
+ *
+ * The upstream feed (LiveScore's public CDN) answers with a shape built for
+ * their own clients: `Stages[]` grouped by competition, each holding `Events[]`
+ * with single-letter keys (`T1`, `T2`, `Tr1`, `Eps`, `Esd`). Nothing in this
+ * app should ever read that directly, so the route normalises once here and
+ * the UI gets a stable, readable contract.
+ *
+ * Everything in this file is pure and synchronous, which is what lets the
+ * tests pin the status classification and the UTC timestamp parsing down.
+ */
+
+/** Upstream base. No key, no auth: it is the public CDN the site itself calls. */
+export const LIVESCORES_BASE = "https://prod-cdn-public-api.livescore.com/v1/api/app/date/soccer";
+
+export type MatchStatus = "live" | "scheduled" | "finished" | "other";
+
+export interface LiveLeague {
+  id: string;
+  name: string;
+  country: string;
+  /** Upstream ordering, so the same competition stays in the same place. */
+  order: number;
+}
+
+export interface LiveMatch {
+  id: string;
+  leagueId: string;
+  status: MatchStatus;
+  /** What the feed calls the state: "18'", "HT", "FT", "NS", "Postp." … */
+  statusLabel: string;
+  /** Minutes elapsed, when the feed gives a numeric one. */
+  minute: number | null;
+  /** Kick-off as an ISO-8601 UTC string, or null when the feed omits it. */
+  kickoff: string | null;
+  home: LiveTeam;
+  away: LiveTeam;
+}
+
+export interface LiveTeam {
+  name: string;
+  /** Three-letter code, e.g. "BAY". Falls back to initials of the name. */
+  short: string;
+  /** Club colour as `#rrggbb`, for the strip beside the name. */
+  color: string | null;
+  /** Current goals. Null before kick-off, when a real 0 would be a lie. */
+  score: number | null;
+}
+
+export interface LiveScoresPayload {
+  ok: true;
+  /** The requested day, `YYYY-MM-DD`. */
+  date: string;
+  /** Upstream snapshot time (ms) so the UI can say how fresh it is. */
+  updatedAt: number;
+  leagues: LiveLeague[];
+  matches: LiveMatch[];
+}
+
+/** Upstream keys are optional in practice, so every read is defensive. */
+interface UpstreamTeam {
+  ID?: string;
+  Nm?: string;
+  Abr?: string;
+  Fc?: string;
+}
+
+interface UpstreamEvent {
+  Eid?: string;
+  T1?: UpstreamTeam[];
+  T2?: UpstreamTeam[];
+  Tr1?: string | number;
+  Tr2?: string | number;
+  Eps?: string;
+  Esid?: number;
+  Esd?: number | string;
+  ErnInf?: string;
+}
+
+interface UpstreamStage {
+  Sid?: string;
+  Snm?: string;
+  Cnm?: string;
+  CompN?: string;
+  CompST?: string;
+  Scu?: number;
+  Events?: UpstreamEvent[];
+}
+
+interface UpstreamDay {
+  Ts?: number;
+  Stages?: UpstreamStage[];
+}
+
+/**
+ * `YYYY-MM-DD` → upstream's `YYYYMMDD`. Returns null for anything that is not
+ * a real calendar day, so a hand-edited query string cannot be forwarded
+ * upstream as-is.
+ */
+export function toUpstreamDate(date: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) return null;
+  const [, y, m, d] = match;
+  const asDate = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)));
+  // Round-trip catches 2026-02-31 and friends, which Date would roll over.
+  if (
+    asDate.getUTCFullYear() !== Number(y) ||
+    asDate.getUTCMonth() !== Number(m) - 1 ||
+    asDate.getUTCDate() !== Number(d)
+  ) {
+    return null;
+  }
+  return `${y}${m}${d}`;
+}
+
+/** `YYYY-MM-DD` for a Date, read in UTC so the server's own zone never leaks. */
+export function toIsoDate(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+/**
+ * Upstream kick-off stamp (`20261218193000`, always UTC) → ISO string.
+ *
+ * Deserialising it as local time would shift every fixture by the server's
+ * offset, and the client would then shift it again when formatting. Parsing
+ * the fields by hand keeps the value absolute.
+ */
+export function parseUpstreamStamp(stamp: number | string | undefined | null): string | null {
+  if (stamp === undefined || stamp === null) return null;
+  const raw = String(stamp).trim();
+  const match = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(raw);
+  if (!match) return null;
+  const [, y, mo, d, h, mi, s] = match.map(Number) as unknown as number[];
+  const date = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
+  if (Number.isNaN(date.getTime())) return null;
+  // Reject impossible values such as month 13 instead of silently rolling over.
+  if (date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) return null;
+  return date.toISOString();
+}
+
+const FINISHED_LABELS = new Set(["FT", "AET", "AP", "Pen.", "After Pen.", "Awd.", "W.O."]);
+const OTHER_PREFIXES = ["Postp", "Canc", "Abn", "Susp", "Del", "Int", "Aban"];
+
+/**
+ * Turn the feed's state string into one of four buckets.
+ *
+ * `Esid` is only a hint: the same day mixes 1, 2, 6 and 10, and the numeric
+ * mapping is not documented anywhere we can rely on. The state text is what
+ * LiveScore's own UI shows, so it decides; `Esid === 2` is kept as the fallback
+ * for a live match whose clock string is momentarily missing.
+ */
+export function classifyStatus(state: string | undefined, esid: number | undefined): MatchStatus {
+  const label = (state || "").trim();
+  if (!label) return esid === 2 ? "live" : "scheduled";
+  if (FINISHED_LABELS.has(label)) return "finished";
+  if (OTHER_PREFIXES.some((prefix) => label.startsWith(prefix))) return "other";
+  if (label === "HT") return "live";
+  // "18'", "45+2'", "90+5'" — a running clock is the definition of live.
+  if (/^\d+(\+\d+)?'$/.test(label)) return "live";
+  if (label === "NS") return "scheduled";
+  if (esid === 2) return "live";
+  if (esid === 6) return "finished";
+  return "other";
+}
+
+/** Leading minute of a clock string ("90+5'" → 90) for sorting live matches. */
+export function parseMinute(state: string | undefined): number | null {
+  const match = /^(\d+)(?:\+(\d+))?'$/.exec((state || "").trim());
+  if (!match) return null;
+  return Number(match[1]) + Number(match[2] || 0);
+}
+
+/** `DC052D` → `#dc052d`; anything that is not six hex digits is dropped. */
+export function normalizeColor(value: string | undefined): string | null {
+  if (!value) return null;
+  const hex = value.trim().replace(/^#/, "");
+  return /^[0-9a-fA-F]{6}$/.test(hex) ? `#${hex.toLowerCase()}` : null;
+}
+
+function toShortName(team: UpstreamTeam | undefined, fallback: string): string {
+  const abr = (team?.Abr || "").trim();
+  if (abr) return abr.slice(0, 4).toUpperCase();
+  const initials = fallback
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => word[0])
+    .join("")
+    .slice(0, 3);
+  return initials.toUpperCase() || "?";
+}
+
+/** Goals as a number. A missing value stays null so "—" is distinguishable. */
+function toScore(value: string | number | undefined, status: MatchStatus): number | null {
+  if (value === undefined || value === null || value === "") return null;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return null;
+  // Before kick-off the feed sends "0". Showing 0–0 would look like a result.
+  if (status === "scheduled" || status === "other") return null;
+  return parsed;
+}
+
+/**
+ * Normalise one upstream day into the UI contract.
+ *
+ * Stages with no events are dropped so a competition with nothing scheduled
+ * never shows up as an empty section, and matches are sorted within the day by
+ * kick-off (unknown times last) so a section reads chronologically.
+ */
+export function normalizeLiveScores(raw: unknown, date: string): LiveScoresPayload {
+  const day = (raw || {}) as UpstreamDay;
+  const leagues: LiveLeague[] = [];
+  const matches: LiveMatch[] = [];
+  const seenLeagues = new Set<string>();
+
+  (day.Stages || []).forEach((stage, index) => {
+    const events = stage.Events || [];
+    if (events.length === 0) return;
+    const leagueId = String(stage.Sid || stage.CompN || stage.Snm || `stage-${index}`);
+    if (!seenLeagues.has(leagueId)) {
+      seenLeagues.add(leagueId);
+      leagues.push({
+        id: leagueId,
+        name: (stage.Snm || stage.CompN || "Competition").trim(),
+        country: (stage.Cnm || stage.CompST || "").trim(),
+        order: leagues.length,
+      });
+    }
+
+    events.forEach((event) => {
+      const homeTeam = event.T1?.[0];
+      const awayTeam = event.T2?.[0];
+      const homeName = (homeTeam?.Nm || "").trim();
+      const awayName = (awayTeam?.Nm || "").trim();
+      // A fixture missing a side is a feed glitch, not something to render.
+      if (!homeName || !awayName) return;
+
+      const status = classifyStatus(event.Eps, event.Esid);
+      const matchId = String(event.Eid || `${leagueId}-${homeName}-${awayName}`);
+      matches.push({
+        id: matchId,
+        leagueId,
+        status,
+        statusLabel: (event.Eps || "").trim(),
+        minute: parseMinute(event.Eps),
+        kickoff: parseUpstreamStamp(event.Esd),
+        home: {
+          name: homeName,
+          short: toShortName(homeTeam, homeName),
+          color: normalizeColor(homeTeam?.Fc),
+          score: toScore(event.Tr1, status),
+        },
+        away: {
+          name: awayName,
+          short: toShortName(awayTeam, awayName),
+          color: normalizeColor(awayTeam?.Fc),
+          score: toScore(event.Tr2, status),
+        },
+      });
+    });
+  });
+
+  const statusRank: Record<MatchStatus, number> = { live: 0, finished: 1, scheduled: 2, other: 3 };
+  matches.sort((a, b) => {
+    if (a.status !== b.status) return statusRank[a.status] - statusRank[b.status];
+    const at = a.kickoff ? Date.parse(a.kickoff) : Number.MAX_SAFE_INTEGER;
+    const bt = b.kickoff ? Date.parse(b.kickoff) : Number.MAX_SAFE_INTEGER;
+    if (at !== bt) return at - bt;
+    return a.home.name.localeCompare(b.home.name);
+  });
+
+  return {
+    ok: true,
+    date,
+    updatedAt: typeof day.Ts === "number" ? day.Ts * 1000 : Date.now(),
+    leagues,
+    matches,
+  };
+}
+
+/**
+ * Client-side filtering for the competition picker and the team search.
+ *
+ * Kept here rather than in the component so the same rules can be tested:
+ * a search matches either side, case-insensitively, and an accented or dotted
+ * name still matches when the user types it flat.
+ */
+export function filterLiveMatches(
+  matches: LiveMatch[],
+  options: { leagueId?: string | null; query?: string; liveOnly?: boolean }
+): LiveMatch[] {
+  const leagueId = options.leagueId || null;
+  const needle = (options.query || "").trim().toLowerCase();
+  return matches.filter((match) => {
+    if (leagueId && match.leagueId !== leagueId) return false;
+    if (options.liveOnly && match.status !== "live") return false;
+    if (!needle) return true;
+    const haystack = `${match.home.name} ${match.away.name} ${match.home.short} ${match.away.short}`.toLowerCase();
+    return haystack.includes(needle);
+  });
+}

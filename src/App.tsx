@@ -42,6 +42,7 @@ import {
   FileSpreadsheet
 } from "lucide-react";
 import { Sidebar, type AppTab } from "./components/Sidebar";
+import { LiveScores } from "./components/LiveScores";
 import { GlobalSearch, type SearchHit } from "./components/GlobalSearch";
 import { GoogleSignInButton } from "./components/GoogleSignInButton";
 import { BrandLogo } from "./components/BrandLogo";
@@ -3670,6 +3671,10 @@ export default function App() {
       ? language === "mm"
         ? "အသင်းနာမည်များ"
         : "Team Names"
+      : activeTab === "liveScores"
+      ? language === "mm"
+        ? "Live ရလဒ်"
+        : "Live Scores"
       : t("settings");
 
   /** Shared look for the square 40px icon buttons in the top bar. The display
@@ -7210,6 +7215,12 @@ export default function App() {
             </div>
           )}
 
+
+          {activeTab === "liveScores" && (
+            <div className="mx-auto max-w-3xl">
+              <LiveScores isLight={isLight} language={language} />
+            </div>
+          )}
 
           {activeTab === "settings" && (
             <div className="space-y-6 animate-fadeIn max-w-4xl mx-auto">

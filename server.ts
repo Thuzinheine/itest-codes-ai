@@ -23,6 +23,13 @@ import {
 } from "./lib/runtime-store.ts";
 import { ApiKeyPool, keyFingerprint, parseApiKeyList } from "./lib/api-keys.ts";
 import { AuthTokenError, verifyFirebaseIdToken } from "./lib/firebase-verify.ts";
+import {
+  LIVESCORES_BASE,
+  normalizeLiveScores,
+  toIsoDate,
+  toUpstreamDate,
+  type LiveScoresPayload,
+} from "./lib/livescores.ts";
 
 const Type = {
   STRING: "STRING",
@@ -1546,6 +1553,14 @@ export async function createApp(
   const teamNamesLimiter = createRateLimiter("team names", 60_000, 120);
   const teamGenerationLimiter = createRateLimiter("team-list generation", 60_000, 8);
   const teamSheetWriteLimiter = createRateLimiter("team-list sheet writes", 60_000, 5);
+  const liveScoresLimiter = createRateLimiter("live scores", 60_000, 60);
+
+  /** One upstream call per day per interval, shared by every open tab. */
+  const LIVE_SCORES_TTL_MS = 45_000;
+  /** How long a failed refresh may still answer from memory. */
+  const LIVE_SCORES_STALE_MS = 10 * 60_000;
+  const LIVE_SCORES_TIMEOUT_MS = 8_000;
+  const liveScoresCache = new Map<string, { fetchedAt: number; payload: LiveScoresPayload }>();
 
   // Status only. Reporting whether a server key exists tells a stranger
   // whether the deployment is worth attacking.
@@ -1619,6 +1634,68 @@ export async function createApp(
       leagues: result.registry.leagues,
     });
   });
+
+  // Live scores for a single day.
+  //
+  // Upstream is LiveScore's public CDN: no key, but also no promise of
+  // availability or rate limits. Two things follow. First, the browser never
+  // calls it — the CSP has no entry for it and a phone on mobile data would pay
+  // for the whole day's payload on every screen open. Second, answers are
+  // cached for `LIVE_SCORES_TTL_MS`, so any number of open tabs still costs at
+  // most one upstream call per interval.
+  //
+  // A failed refresh keeps serving the last good copy for ten minutes with
+  // `stale: true` instead of blanking the page: a fixture list that is two
+  // minutes old is far more useful than an error.
+  app.get("/api/live-scores", liveScoresLimiter, asyncRoute(async (req, res) => {
+    const rawDate = String(req.query.date || "").trim();
+    const requested = rawDate ? rawDate : toIsoDate(new Date());
+    const upstreamDate = toUpstreamDate(requested);
+    if (!upstreamDate) {
+      res.status(400).json({ error: "Invalid date. Use YYYY-MM-DD." });
+      return;
+    }
+
+    const now = Date.now();
+    const cached = liveScoresCache.get(upstreamDate);
+    if (cached && now - cached.fetchedAt < LIVE_SCORES_TTL_MS) {
+      res.setHeader("Cache-Control", "private, max-age=30");
+      res.setHeader("X-Cache", "hit");
+      res.json(cached.payload);
+      return;
+    }
+
+    try {
+      const upstream = await fetch(`${LIVESCORES_BASE}/${upstreamDate}/0`, {
+        headers: { accept: "application/json", "user-agent": "FootballOddsMatcher/1.0" },
+        signal: AbortSignal.timeout(LIVE_SCORES_TIMEOUT_MS),
+      });
+      if (!upstream.ok) {
+        throw new Error(`upstream responded ${upstream.status}`);
+      }
+      const payload = normalizeLiveScores(await upstream.json(), requested);
+      liveScoresCache.set(upstreamDate, { fetchedAt: now, payload });
+      res.setHeader("Cache-Control", "private, max-age=30");
+      res.setHeader("X-Cache", "miss");
+      res.json(payload);
+    } catch (err: any) {
+      const stillUsable = cached && now - cached.fetchedAt < LIVE_SCORES_STALE_MS;
+      console.warn(
+        `[live-scores] ${upstreamDate} failed: ${String(err?.message || err).slice(0, 160)}` +
+          (stillUsable ? " (serving cached copy)" : "")
+      );
+      if (stillUsable) {
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("X-Cache", "stale");
+        res.json({ ...cached!.payload, stale: true });
+        return;
+      }
+      res.status(502).json({
+        error: "Live scores are unavailable right now. Please try again shortly.",
+        code: "upstream-unavailable",
+      });
+    }
+  }));
 
   // Report which AI provider is configured on the server so the Team Names
   // panel can offer the other provider when the current one is out of quota.

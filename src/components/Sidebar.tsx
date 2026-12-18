@@ -26,6 +26,7 @@ import {
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
+  Radio,
   Scale,
   ScanText,
   Settings as SettingsIcon,
@@ -35,7 +36,14 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { BrandLogo } from "./BrandLogo";
 
-export type AppTab = "dashboard" | "scan" | "compare" | "history" | "teamNames" | "settings";
+export type AppTab =
+  | "dashboard"
+  | "scan"
+  | "compare"
+  | "history"
+  | "teamNames"
+  | "liveScores"
+  | "settings";
 
 type BadgeTone = "emerald" | "amber" | "neutral";
 
@@ -129,6 +137,12 @@ export function Sidebar({
       labelText: language === "mm" ? "အသင်းနာမည်များ" : "Team Names",
       count: teamCount,
       tone: "neutral",
+    },
+    {
+      id: "liveScores",
+      icon: Radio,
+      labelText: language === "mm" ? "Live ရလဒ်" : "Live Scores",
+      chevron: true,
     },
     { id: "settings", icon: SettingsIcon, labelKey: "settings", chevron: true },
   ];
