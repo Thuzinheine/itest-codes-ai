@@ -107,9 +107,9 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   const [leagueId, setLeagueId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [liveOnly, setLiveOnly] = useState(false);
-  /** Crests that returned 404, so the initials badge is used instead. */
-  const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
+  /** Crests that returned 404, so the initials badge is used instead. */  const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
   const requestId = useRef(0);
+  const chipStripRef = useRef<HTMLDivElement | null>(null);
 
   const copy = useMemo(
     () => ({
@@ -122,6 +122,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
       retry: language === "mm" ? "ပြန်ကြိုးစားမည်" : "Retry",
       refresh: language === "mm" ? "ပြန်လည်ဆွဲယူမည်" : "Refresh",
       all: language === "mm" ? "အားလုံး" : "All",
+      competitionsLabel: language === "mm" ? "ပြိုင်ပွဲ ရွေးချယ်ရန်" : "Filter by competition",
       liveOnly: language === "mm" ? "ကစားနေဆဲသာ" : "Live only",
       searchPlaceholder: language === "mm" ? "အသင်းနာမည် ရှာရန်" : "Search team",
       noMatches: language === "mm" ? "ဤရက်တွင် ပွဲမရှိပါ။" : "No fixtures on this day.",
@@ -204,8 +205,39 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
     };
   }, [hasLive, date, load]);
 
+  // A horizontal strip cannot be scrolled by a wheel on its own: a vertical
+  // wheel over an `overflow-x` box is not routed sideways by any browser. So
+  // a plain wheel turns into horizontal scroll while the pointer is here, and
+  // the page itself never moves underneath it. Added natively (not via React)
+  // because `wheel` must be a non-passive listener to call `preventDefault`.
+
   const matches = current?.payload.matches ?? [];
   const leagues = current?.payload.leagues ?? [];
+
+  // A horizontal strip cannot be scrolled by a wheel on its own: a vertical
+  // wheel over an `overflow-x` box is not routed sideways by any browser, so a
+  // plain wheel did nothing and the chips looked locked. Bind a non-passive
+  // listener that turns the wheel into horizontal scroll while the pointer is
+  // over the strip, and hands scrolling back to the page at either end.
+  useEffect(() => {
+    const strip = chipStripRef.current;
+    if (!strip) return;
+    const onWheel = (event: WheelEvent) => {
+      // Shift+wheel is the browser's own horizontal gesture; leave it alone.
+      if (event.shiftKey) return;
+      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      const maxScroll = strip.scrollWidth - strip.clientWidth;
+      if (maxScroll <= 0) return;
+      const next = Math.min(maxScroll, Math.max(0, strip.scrollLeft + event.deltaY));
+      if (next === strip.scrollLeft) return;
+      event.preventDefault();
+      strip.scrollLeft = next;
+    };
+    strip.addEventListener("wheel", onWheel, { passive: false });
+    return () => strip.removeEventListener("wheel", onWheel);
+    // The strip only mounts once a day's fixtures exist, so the match list
+    // length is what tells this effect to try again.
+  }, [matches.length]);
 
   /** Competition chips, ordered by how relevant their fixtures are right now. */
   const leagueChips = useMemo(() => {
@@ -450,10 +482,21 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
         </button>
       </div>
 
-      {/* Competition chips — horizontally scrollable on a phone, never wrapping
-          into three rows that push the fixtures off the screen. */}
+      {/* Competition chips — horizontally scrollable, never wrapping into
+          three rows that push the fixtures off the screen.
+          The mouse wheel is routed sideways below: a strip with no visible
+          scrollbar gives a desktop mouse no cue and no way to scroll at all,
+          which is why the chips used to look "locked" on a PC. */}
       {leagueChips.length > 1 && (
-        <div className="-mx-shell px-shell flex gap-2 overflow-x-auto pb-1 md:mx-0 md:px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div
+          ref={chipStripRef}
+          tabIndex={0}
+          role="group"
+          aria-label={copy.competitionsLabel}
+          className={`-mx-shell flex snap-x gap-2 overflow-x-auto px-shell pb-1 md:mx-0 md:px-0 md:[scrollbar-width:thin] [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-500/40 md:[&::-webkit-scrollbar]:block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 ${
+            isLight ? "[&::-webkit-scrollbar-thumb]:bg-slate-400/60" : ""
+          }`}
+        >
           <button
             type="button"
             onClick={() => setLeagueId(null)}
