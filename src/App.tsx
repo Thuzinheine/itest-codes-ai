@@ -6043,7 +6043,7 @@ export default function App() {
                 <div className="flex flex-wrap items-center gap-2">
                   {googleAccessToken && googleAuthUser && (
                     <div
-                      className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
+                      className={`hidden md:inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
                         isLight
                           ? "border-emerald-200 bg-emerald-50 text-emerald-800"
                           : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
