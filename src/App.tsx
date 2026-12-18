@@ -47,7 +47,12 @@ import { BrandLogo } from "./components/BrandLogo";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { MobileAccountMenu } from "./components/MobileAccountMenu";
 import {
+  apiFetch,
+  setApiAuthFailureHandler,
+} from "./lib/apiFetch";
+import {
   clearGoogleSheetsAccessToken,
+  clearFirebaseIdToken,
   getGoogleSheetsAccessToken,
   getGoogleSheetsTokenExpiresAt,
   getStoredGoogleProfile,
@@ -1248,7 +1253,7 @@ export default function App() {
     let cancelled = false;
     void (async () => {
       try {
-        const res = await fetch("/api/sheet-status", { headers: { Accept: "application/json" }, cache: "no-store" });
+        const res = await apiFetch("/api/sheet-status", { headers: { Accept: "application/json" }, cache: "no-store" });
         const data: any = await res.json();
         if (cancelled || !res.ok || data?.ok !== true) return;
         const hasUrl = typeof data.hasWebAppUrl === "boolean" ? data.hasWebAppUrl : Boolean(data.connected);
@@ -1322,6 +1327,18 @@ export default function App() {
     return () => {
       unsubscribe();
     };
+  }, []);
+  // Any API that answers 401 means the Firebase session the server checks is
+  // gone (signed out elsewhere, token revoked, storage cleared). Drop the
+  // cached ID token and return to the sign-in screen instead of leaving each
+  // panel to fail on its own.
+  useEffect(() => {
+    setApiAuthFailureHandler(() => {
+      clearFirebaseIdToken();
+      setGoogleAuthUser(null);
+      setNeedsAuth(true);
+    });
+    return () => setApiAuthFailureHandler(null);
   }, []);
   // The Google access token outlives a refresh (persisted in googleSheetsAuth),
   // but still expires after about an hour. Clear it when that happens: the
@@ -1941,7 +1958,7 @@ export default function App() {
     setModelsLoading(true);
     setTestResult(null);
     try {
-      const response = await fetch("/api/list-models", {
+      const response = await apiFetch("/api/list-models", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1984,7 +2001,7 @@ export default function App() {
               apiProvider: "gemini",
               customApiKey: splitApiKeys(draftGeminiApiKey)[0] || "",
             };
-      const response = await fetch("/api/test-connection", {
+      const response = await apiFetch("/api/test-connection", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -2225,7 +2242,7 @@ export default function App() {
     const timeout = window.setTimeout(() => controller.abort(), 65_000);
     let response: Response;
     try {
-      response = await fetch("/api/scan-sheet", {
+      response = await apiFetch("/api/scan-sheet", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2414,7 +2431,7 @@ export default function App() {
     setError(null);
 
     try {
-      const response = await fetch("/api/compare-scanned", {
+      const response = await apiFetch("/api/compare-scanned", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2571,7 +2588,7 @@ export default function App() {
     setRegistryLoading(true);
     setRegistryError(null);
     try {
-      const res = await fetch("/api/team-names", {
+      const res = await apiFetch("/api/team-names", {
         headers: { Accept: "application/json" },
         cache: "no-store",
       });
@@ -2700,7 +2717,7 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    fetch("/api/team-name-providers")
+    apiFetch("/api/team-name-providers")
       .then((response) => (response.ok ? readJson(response) : null))
       .then((result: any) => {
         const data = result?.data;
@@ -2745,7 +2762,7 @@ export default function App() {
       const timeout = setTimeout(() => controller.abort(), 55_000);
       let response: Response;
       try {
-        response = await fetch("/api/generate-team-names", {
+        response = await apiFetch("/api/generate-team-names", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -3039,7 +3056,7 @@ export default function App() {
       } catch {}
     }
     try {
-      const response = await fetch("/api/save-team-names", {
+      const response = await apiFetch("/api/save-team-names", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(approveWithUnlock

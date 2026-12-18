@@ -22,6 +22,7 @@ import {
   resolveKvConfig,
 } from "./lib/runtime-store.ts";
 import { ApiKeyPool, keyFingerprint, parseApiKeyList } from "./lib/api-keys.ts";
+import { AuthTokenError, verifyFirebaseIdToken } from "./lib/firebase-verify.ts";
 
 const Type = {
   STRING: "STRING",
@@ -1436,7 +1437,11 @@ function createRateLimiter(name: string, windowMs: number, max: number) {
   const fallback = new MemoryRateLimiter();
   return async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     try {
-      const client = req.ip || "unknown";
+      // A signed-in caller is limited by account, so rotating IPs (mobile data,
+      // VPN) cannot multiply the AI quota. Anonymous calls only exist in local
+      // development, where the address is the best key available.
+      const verified = (req as express.Request & { firebaseUser?: { uid?: string } }).firebaseUser;
+      const client = verified?.uid || req.ip || "unknown";
       const decision = await checkDistributedRateLimit(fallback, name, client, windowMs, max);
       res.setHeader("RateLimit-Limit", String(decision.limit));
       res.setHeader("RateLimit-Remaining", String(decision.remaining));
@@ -1448,6 +1453,56 @@ function createRateLimiter(name: string, windowMs: number, max: number) {
       }
       next();
     } catch (err) {
+      next(err);
+    }
+  };
+}
+
+/**
+ * Rejects anyone who does not present a valid Firebase ID token.
+ *
+ * The site is public, so without this every AI route is an open proxy for the
+ * deployment's model quota. The browser already signs in with Firebase for
+ * Google Sheets, so the same session proves the caller is a real user: the
+ * client sends `Authorization: Bearer <idToken>` on each API call.
+ *
+ * Signature, issuer, audience and expiry are checked in `lib/firebase-verify.ts`
+ * against Google's published public keys — no service account key is stored
+ * in this public repository.
+ */
+function requireFirebaseAuth() {
+  // Local development only. Never set this on a deployment: it turns every
+  // AI route back into an open proxy for the model quota.
+  const allowAnonymous = /^(1|true|yes|on)$/i.test(
+    String(process.env.ALLOW_UNAUTHENTICATED_API || "")
+  );
+  return async (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (allowAnonymous) {
+      next();
+      return;
+    }
+    const header = String(req.headers.authorization || "");
+    const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+    const idToken = match ? match[1].trim() : "";
+    if (!idToken) {
+      res.status(401).json({
+        error: "Sign in required. Please sign in with Google and try again.",
+        code: "missing-token",
+      });
+      return;
+    }
+    try {
+      const user = await verifyFirebaseIdToken(idToken, {
+        projectId: process.env.FIREBASE_PROJECT_ID,
+      });
+      // Downstream handlers may want the verified identity for logging.
+      (req as express.Request & { firebaseUser?: unknown }).firebaseUser = user;
+      next();
+    } catch (err: any) {
+      if (err instanceof AuthTokenError) {
+        res.status(err.status).json({ error: err.message, code: err.code });
+        return;
+      }
       next(err);
     }
   };
@@ -1497,6 +1552,11 @@ export async function createApp(
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, sharedStore: Boolean(resolveKvConfig()) });
   });
+
+  // Everything past this point is a signed-in API. The site itself is public,
+  // so without this guard the AI routes are an open proxy for the deployment's
+  // model quota and every other route leaks registry/sheet configuration.
+  app.use("/api", requireFirebaseAuth());
 
   /**
    * Which approval the save dialog should ask for. "auto" means the server
@@ -2888,14 +2948,21 @@ Return ONLY valid JSON: { "pairs": [ { "localIndex": number, "onlineIndex": numb
 
       // The built app loads only its own bundle, fonts and base64 images.
       // Dev is excluded because Vite's HMR client needs inline scripts and a
-      // websocket, and this header would break it.
+      // websocket, and this header would break it. The allow-listed origins are
+      // the Google/Firebase endpoints the sign-in flow and Sheets API need.
       app.use((_req, res, next) => {
         res.setHeader(
           "Content-Security-Policy",
-          "default-src 'self'; img-src 'self' data: blob:; " +
+          "default-src 'self'; " +
+            "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com; " +
+            "img-src 'self' data: blob: https://*.googleusercontent.com; " +
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
-            "font-src 'self' data: https://fonts.gstatic.com; connect-src 'self'; " +
-            "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+            "font-src 'self' data: https://fonts.gstatic.com; " +
+            "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com " +
+            "https://www.googleapis.com https://sheets.googleapis.com " +
+            "https://firebaseinstallations.googleapis.com https://firebaseappcheck.googleapis.com; " +
+            "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://content-sheets.googleapis.com; " +
+            "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
         );
         next();
       });

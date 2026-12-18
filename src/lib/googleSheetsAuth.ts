@@ -1,8 +1,10 @@
 import { getApp, getApps, initializeApp } from "firebase/app";
 import {
+  browserLocalPersistence,
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  setPersistence,
   signInWithPopup,
   signOut,
   type User,
@@ -22,6 +24,19 @@ export interface GoogleAccountProfile {
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
+
+// Firebase defaults to IndexedDB on the web, which some mobile browsers and
+// standalone PWAs evict — the same reason the id token lives in localStorage
+// below. Mirroring the session into localStorage keeps a Safari/Android home
+// screen install signed in, and it is what `getFirebaseIdToken()` reads from.
+void setPersistence(auth, browserLocalPersistence).catch(() => {
+  // Persistence is best-effort; the in-memory session still works.
+});
+
+/** Firebase ID token cache used to call our own API (memory only). */
+let cachedIdToken: string | null = null;
+let cachedIdTokenExpiresAt = 0;
+let idTokenInFlight: Promise<string | null> | null = null;
 
 const provider = new GoogleAuthProvider();
 for (const scope of GOOGLE_SHEETS_SCOPES) {
@@ -243,6 +258,63 @@ export function getGoogleSheetsTokenExpiresAt(): number | null {
   return tokenExpiresAt;
 }
 
+/** One minute of slack: the server rejects an already-expired token. */
+const ID_TOKEN_REFRESH_MARGIN_MS = 60 * 1000;
+
+/**
+ * A Firebase ID token for calling our own API.
+ *
+ * The SDK keeps the session in storage and hands back a cached token until it
+ * is close to expiry, so this is cheap on the hot path. It returns null when
+ * nobody is signed in, which lets the request go out and receive the server's
+ * clear 401 instead of hanging.
+ */
+export async function getFirebaseIdToken(): Promise<string | null> {
+  const now = Date.now();
+  if (cachedIdToken && cachedIdTokenExpiresAt - ID_TOKEN_REFRESH_MARGIN_MS > now) {
+    return cachedIdToken;
+  }
+  if (idTokenInFlight) return idTokenInFlight;
+
+  idTokenInFlight = (async () => {
+    // On the first call after a reload the SDK is still restoring its session
+    // from storage, so `currentUser` can be null for a tick even though the
+    // user never signed out. Waiting avoids a spurious 401 → login bounce.
+    try {
+      await auth.authStateReady();
+    } catch {
+      // Older SDKs without authStateReady simply skip the wait.
+    }
+    const user = auth.currentUser;
+    if (!user) {
+      cachedIdToken = null;
+      cachedIdTokenExpiresAt = 0;
+      return null;
+    }
+    try {
+      const result = await user.getIdTokenResult();
+      cachedIdToken = result.token;
+      const expiresAt = Date.parse(result.expirationTime);
+      cachedIdTokenExpiresAt = Number.isFinite(expiresAt) ? expiresAt : now + 5 * 60 * 1000;
+      return cachedIdToken;
+    } catch {
+      cachedIdToken = null;
+      cachedIdTokenExpiresAt = 0;
+      return null;
+    }
+  })().finally(() => {
+    idTokenInFlight = null;
+  });
+
+  return idTokenInFlight;
+}
+
+/** Drops the cached ID token after sign-out or a 401. */
+export function clearFirebaseIdToken(): void {
+  cachedIdToken = null;
+  cachedIdTokenExpiresAt = 0;
+}
+
 /** Last known Google account (persisted across refresh, even after token expiry). */
 export function getStoredGoogleProfile(): GoogleAccountProfile | null {
   return cachedProfile;
@@ -263,5 +335,6 @@ export function clearGoogleAccountProfile(): void {
 export async function signOutGoogleSheets(): Promise<void> {
   clearGoogleSheetsAccessToken();
   clearGoogleAccountProfile();
+  clearFirebaseIdToken();
   await signOut(auth);
 }

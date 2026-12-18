@@ -14,6 +14,13 @@
  */
 import { createApp } from "./server.ts";
 
+// `npm run dev` has no signed-in session to test with after a cold reload, and
+// this file is never reachable from the serverless handler (api/index.js), so
+// it is safe to relax the API auth here. An explicit env value still wins.
+if (process.env.ALLOW_UNAUTHENTICATED_API === undefined) {
+  process.env.ALLOW_UNAUTHENTICATED_API = "true";
+}
+
 const port = Number(process.env.PORT || 3000);
 
 const app = await createApp({ devMiddleware: true });
