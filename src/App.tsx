@@ -3678,6 +3678,9 @@ export default function App() {
         <main className="relative z-10 flex-1 flex items-center justify-center px-6 sm:px-10 py-10">
           <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 items-center gap-10 lg:gap-16">
             <div className="lg:col-span-7 space-y-5 text-center lg:text-left">
+              <div className="flex justify-center lg:justify-start">
+                <BrandLogo size={64} className="shadow-xl shadow-emerald-950/35" />
+              </div>
               <div className="space-y-3">
                 <h1
                   className={`text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight leading-[1.18] [text-wrap:balance] ${

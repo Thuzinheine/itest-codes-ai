@@ -1,4 +1,5 @@
-import { useId } from "react";
+import { useId, useState } from "react";
+import brandLogoImg from "../assets/images/logo_v3_refined_interlock_1797594098516.jpg";
 
 interface BrandLogoProps {
   size?: number;
@@ -6,90 +7,60 @@ interface BrandLogoProps {
 }
 
 /**
- * Custom emblem for "ဘော်လုံးပွဲ ကြေးတိုက်စနစ်" (Football Odds Matcher):
- * pitch-emerald crest housing opposing Local (amber) and Online (mint)
- * comparison chevrons locked onto a crisp geometric football core.
+ * Flagship brand emblem for "ဘော်လုံးပွဲ ကြေးတိုက်စနစ်" (Football Odds Matcher):
+ * crisp geometric football crescent joined along a 45-degree cut with
+ * chamfered emerald-to-mint comparison bars on deep midnight slate.
  */
 export function BrandLogo({ size = 36, className = "" }: BrandLogoProps) {
-  const uid = useId().replace(/:/g, "");
-  const bgGrad = `brand-bg-${uid}`;
-  const rimGrad = `brand-rim-${uid}`;
-  const ballGrad = `brand-ball-${uid}`;
-  const goldGrad = `brand-gold-${uid}`;
-  const mintGrad = `brand-mint-${uid}`;
+  const [imgFailed, setImgFailed] = useState(false);
+  const clipId = `ball-clip-${useId().replace(/:/g, "")}`;
+  const radiusClass = size >= 52 ? "rounded-2xl" : "rounded-xl";
 
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 64 64"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      aria-hidden="true"
-      className={className}
+    <div
+      style={{ width: size, height: size }}
+      className={`relative overflow-hidden ${radiusClass} bg-[#0B1320] ring-1 ring-inset ring-emerald-400/20 shrink-0 select-none ${className}`}
     >
-      <defs>
-        <linearGradient id={bgGrad} x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#0A3B2E" />
-          <stop offset="55%" stopColor="#06251D" />
-          <stop offset="100%" stopColor="#031510" />
-        </linearGradient>
-        <linearGradient id={rimGrad} x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#34D399" stopOpacity="0.65" />
-          <stop offset="50%" stopColor="#10B981" stopOpacity="0.22" />
-          <stop offset="100%" stopColor="#FBBF24" stopOpacity="0.35" />
-        </linearGradient>
-        <radialGradient id={ballGrad} cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(28 27) rotate(50) scale(18)">
-          <stop offset="0%" stopColor="#FFFFFF" />
-          <stop offset="70%" stopColor="#E2F7EE" />
-          <stop offset="100%" stopColor="#B8EBD6" />
-        </radialGradient>
-        <linearGradient id={goldGrad} x1="9" y1="21" x2="17" y2="43" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FDE68A" />
-          <stop offset="50%" stopColor="#FBBF24" />
-          <stop offset="100%" stopColor="#D97706" />
-        </linearGradient>
-        <linearGradient id={mintGrad} x1="55" y1="21" x2="47" y2="43" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#6EE7B7" />
-          <stop offset="50%" stopColor="#34D399" />
-          <stop offset="100%" stopColor="#059669" />
-        </linearGradient>
-      </defs>
-
-      {/* Crest container */}
-      <rect x="2" y="2" width="60" height="60" rx="16" fill={`url(#${bgGrad})`} />
-      <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" stroke={`url(#${rimGrad})`} strokeWidth="1.5" />
-
-      {/* Subtle stadium center ring & halfway axis */}
-      <circle cx="32" cy="32" r="22" stroke="#10B981" strokeOpacity="0.18" strokeWidth="1.3" />
-      <path d="M32 6.5V13.5M32 50.5V57.5" stroke="#10B981" strokeOpacity="0.28" strokeWidth="1.6" strokeLinecap="round" />
-
-      {/* Local (left) & Online (right) odds comparison chevrons */}
-      <path
-        d="M9.5 22L16.2 32L9.5 42"
-        stroke={`url(#${goldGrad})`}
-        strokeWidth="3.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M54.5 22L47.8 32L54.5 42"
-        stroke={`url(#${mintGrad})`}
-        strokeWidth="3.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-
-      {/* Center geometric football */}
-      <circle cx="32" cy="32" r="11.2" fill={`url(#${ballGrad})`} />
-      <circle cx="32" cy="32" r="11.2" stroke="#064E3B" strokeOpacity="0.25" strokeWidth="0.9" />
-      <polygon points="32,27.4 36.37,30.58 34.7,35.72 29.3,35.72 27.63,30.58" fill="#064E3B" />
-      <path
-        d="M32 27.4V20.9M36.37 30.58L42.55 28.57M34.7 35.72L38.52 40.98M29.3 35.72L25.48 40.98M27.63 30.58L21.45 28.57"
-        stroke="#064E3B"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-    </svg>
+      {!imgFailed ? (
+        <img
+          src={brandLogoImg}
+          alt="Football Odds Matcher"
+          referrerPolicy="no-referrer"
+          draggable={false}
+          onError={() => setImgFailed(true)}
+          className="h-full w-full object-cover scale-[1.52]"
+        />
+      ) : (
+        <svg
+          width="100%"
+          height="100%"
+          viewBox="0 0 64 64"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          aria-hidden="true"
+        >
+          <rect width="64" height="64" fill="#0B1320" />
+          <defs>
+            <clipPath id={clipId}>
+              <circle cx="32" cy="32" r="20" />
+            </clipPath>
+          </defs>
+          <g clipPath={`url(#${clipId})`}>
+            <path d="M10 10H45L28 31V54H10V10Z" fill="#FFFFFF" />
+            <circle cx="32" cy="32" r="18.2" stroke="#0B1320" strokeWidth="2.8" />
+            <polygon points="28,26 33.5,30 31.4,36.5 24.6,36.5 22.5,30" fill="#0B1320" />
+            <path
+              d="M28 26V14M22.5 30L12 27M24.6 36.5L18 46M31.4 36.5L36 45M33.5 30L43 26"
+              stroke="#0B1320"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+            <polygon points="31.5,34 37,28.5 37,54 31.5,54" fill="#059669" />
+            <polygon points="39,26.5 44.5,21 44.5,54 39,54" fill="#10B981" />
+            <polygon points="46.5,19 52,13.5 52,54 46.5,54" fill="#34D399" />
+          </g>
+        </svg>
+      )}
+    </div>
   );
 }

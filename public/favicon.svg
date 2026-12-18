@@ -1,38 +1,22 @@
 <svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect width="64" height="64" rx="16" fill="#0B1320" />
   <defs>
-    <linearGradient id="bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0A3B2E" />
-      <stop offset="55%" stop-color="#06251D" />
-      <stop offset="100%" stop-color="#031510" />
-    </linearGradient>
-    <linearGradient id="rim" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#34D399" stop-opacity="0.65" />
-      <stop offset="50%" stop-color="#10B981" stop-opacity="0.22" />
-      <stop offset="100%" stop-color="#FBBF24" stop-opacity="0.35" />
-    </linearGradient>
-    <radialGradient id="ball" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(28 27) rotate(50) scale(18)">
-      <stop offset="0%" stop-color="#FFFFFF" />
-      <stop offset="70%" stop-color="#E2F7EE" />
-      <stop offset="100%" stop-color="#B8EBD6" />
-    </radialGradient>
-    <linearGradient id="gold" x1="9" y1="21" x2="17" y2="43" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FDE68A" />
-      <stop offset="50%" stop-color="#FBBF24" />
-      <stop offset="100%" stop-color="#D97706" />
-    </linearGradient>
-    <linearGradient id="mint" x1="55" y1="21" x2="47" y2="43" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#6EE7B7" />
-      <stop offset="50%" stop-color="#34D399" />
-      <stop offset="100%" stop-color="#059669" />
-    </linearGradient>
+    <clipPath id="circle-clip">
+      <circle cx="32" cy="32" r="21" />
+    </clipPath>
+    <clipPath id="ball-half">
+      <polygon points="8,8 46,8 30,29 30,56 8,56" />
+    </clipPath>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#bg)" />
-  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" stroke="url(#rim)" stroke-width="1.5" />
-  <circle cx="32" cy="32" r="22" stroke="#10B981" stroke-opacity="0.18" stroke-width="1.3" />
-  <path d="M32 6.5V13.5M32 50.5V57.5" stroke="#10B981" stroke-opacity="0.28" stroke-width="1.6" stroke-linecap="round" />
-  <path d="M9.5 22L16.2 32L9.5 42" stroke="url(#gold)" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round" />
-  <path d="M54.5 22L47.8 32L54.5 42" stroke="url(#mint)" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round" />
-  <circle cx="32" cy="32" r="11.2" fill="url(#ball)" />
-  <polygon points="32,27.4 36.37,30.58 34.7,35.72 29.3,35.72 27.63,30.58" fill="#064E3B" />
-  <path d="M32 27.4V20.9M36.37 30.58L42.55 28.57M34.7 35.72L38.52 40.98M29.3 35.72L25.48 40.98M27.63 30.58L21.45 28.57" stroke="#064E3B" stroke-width="1.5" stroke-linecap="round" />
+  <g clip-path="url(#circle-clip)">
+    <g clip-path="url(#ball-half)">
+      <circle cx="32" cy="32" r="21" fill="#FFFFFF" />
+      <circle cx="32" cy="32" r="18.2" stroke="#0B1320" stroke-width="2.8" />
+      <polygon points="28.5,25.5 34.2,29.7 32,36.4 25,36.4 22.8,29.7" fill="#0B1320" />
+      <path d="M28.5 25.5V13M22.8 29.7L12 26.5M25 36.4L18 46.5M32 36.4L36.5 46M34.2 29.7L44 25" stroke="#0B1320" stroke-width="2.2" stroke-linecap="round" />
+    </g>
+    <polygon points="32,34.5 37.2,29.3 37.2,55 32,55" fill="#059669" />
+    <polygon points="39.4,27.1 44.6,21.9 44.6,55 39.4,55" fill="#10B981" />
+    <polygon points="46.8,19.7 52,14.5 52,55 46.8,55" fill="#34D399" />
+  </g>
 </svg>
