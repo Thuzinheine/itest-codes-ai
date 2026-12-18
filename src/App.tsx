@@ -3754,26 +3754,26 @@ export default function App() {
         </header>
 
         {/* Centered editorial stage.
-            Phone portrait: stacked, centred, tighter rhythm so the headline,
-            the tagline and the card read as one block. From `sm` up the hero
-            is centred across the full width; at `lg` it becomes two columns. */}
-        <main className="relative z-10 flex-1 flex items-center justify-center px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-4 sm:px-8 sm:py-8 lg:px-10 lg:py-12">
-          <div className="w-full max-w-5xl grid grid-cols-1 md:grid-cols-12 items-center gap-5 sm:gap-8 md:gap-8 lg:gap-16">
-            <div className="md:col-span-7 space-y-2.5 text-center sm:space-y-4 md:text-left">
+            Phone portrait: stacked, centred. Generous vertical rhythm so the
+            headline, the tagline and the card breathe instead of reading as one
+            squeezed block. From `md` up it becomes two columns. */}
+        <main className="relative z-10 flex-1 flex items-center justify-center px-5 pb-[max(1.75rem,env(safe-area-inset-bottom))] pt-8 sm:px-8 sm:py-12 lg:px-12 lg:py-16">
+          <div className="w-full max-w-5xl grid grid-cols-1 md:grid-cols-12 items-center gap-10 sm:gap-14 md:gap-10 lg:gap-20">
+            <div className="md:col-span-7 space-y-6 text-center sm:space-y-7 md:text-left">
               <div className="hidden sm:flex justify-center md:justify-start">
                 <BrandLogo size={56} className="shadow-xl shadow-emerald-950/35 lg:hidden" />
                 <BrandLogo size={64} className="hidden shadow-xl shadow-emerald-950/35 lg:block" />
               </div>
-              <div className="space-y-2 sm:space-y-3">
+              <div className="space-y-4 sm:space-y-5">
                 <h1
-                  className={`text-[26px] leading-[1.22] font-bold tracking-tight [text-wrap:balance] min-[400px]:text-[28px] sm:text-4xl lg:text-5xl ${
+                  className={`text-[26px] leading-[1.28] font-bold tracking-tight [text-wrap:balance] min-[400px]:text-[28px] sm:text-4xl lg:text-5xl ${
                     isLight ? "text-slate-900" : "text-white"
                   }`}
                 >
                   {t("appName")}
                 </h1>
                 <p
-                  className={`mx-auto max-w-xl text-[15px] leading-relaxed sm:text-lg lg:text-xl ${
+                  className={`mx-auto max-w-lg text-[15px] leading-[1.75] sm:text-lg lg:text-xl ${
                     isLight ? "text-slate-600" : "text-slate-400"
                   }`}
                 >
@@ -3782,7 +3782,7 @@ export default function App() {
               </div>
 
               <div
-                className={`flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs font-medium sm:text-sm md:justify-start ${
+                className={`flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 pt-1 text-xs font-medium sm:text-sm md:justify-start ${
                   isLight ? "text-slate-500" : "text-slate-400"
                 }`}
               >
