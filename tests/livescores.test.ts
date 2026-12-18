@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   classifyStatus,
   filterLiveMatches,
+  leagueTier,
   normalizeColor,
   normalizeLiveScores,
   normalizeLogoPath,
@@ -244,6 +245,46 @@ describe("normalizeLiveScores", () => {
     assert.deepEqual(payload.matches, []);
     assert.deepEqual(payload.leagues, []);
     assert.equal(payload.ok, true);
+  });
+});
+
+describe("leagueTier", () => {
+  it("puts the headline European leagues in tier 0", () => {
+    assert.equal(leagueTier("England", "Premier League"), 0);
+    assert.equal(leagueTier("Spain", "LaLiga"), 0);
+    assert.equal(leagueTier("Italy", "Serie A"), 0);
+    assert.equal(leagueTier("Germany", "Bundesliga"), 0);
+    assert.equal(leagueTier("France", "Ligue 1"), 0);
+  });
+
+  it("puts the continental competitions in tier 0 whatever their round", () => {
+    assert.equal(leagueTier("Champions League", "League Stage"), 0);
+    assert.equal(leagueTier("Europa League", "League Stage"), 0);
+    assert.equal(leagueTier("Conference League", "League Stage"), 0);
+  });
+
+  it("keeps second tiers and strong non-European leagues in tier 1", () => {
+    assert.equal(leagueTier("England", "Championship"), 1);
+    assert.equal(leagueTier("Germany", "2. Bundesliga"), 1);
+    assert.equal(leagueTier("Portugal", "Primeira Liga"), 1);
+    assert.equal(leagueTier("Saudi Arabia", "Saudi Professional League"), 1);
+    assert.equal(leagueTier("Spain", "Copa del Rey: Round of 32"), 1);
+  });
+
+  it("does not confuse a tier-2 league for a headline one", () => {
+    // "Premier League" appears in several national names; only England's is 0.
+    assert.equal(leagueTier("Egypt", "Premier League"), 2);
+    assert.equal(leagueTier("England", "Premier League 2"), 2);
+    assert.equal(leagueTier("England", "Northern Premier League"), 2);
+    // A regional division must not inherit Serie A's tier.
+    assert.equal(leagueTier("Italy", "Serie D: Group A"), 2);
+    assert.equal(leagueTier("Romania", "Liga 1"), 2);
+  });
+
+  it("folds accents so the same competition always ranks the same", () => {
+    // The feed sends "Süper Lig" with a real umlaut on some days.
+    assert.equal(leagueTier("Türkiye", "Süper Lig"), 1);
+    assert.equal(leagueTier("Turkiye", "S\u00fcper Lig"), 1);
   });
 });
 

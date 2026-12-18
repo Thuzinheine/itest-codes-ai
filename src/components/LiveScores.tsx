@@ -23,6 +23,7 @@ import {
 import { apiFetch } from "../lib/apiFetch";
 import {
   filterLiveMatches,
+  leagueTier,
   type LiveMatch,
   type LiveScoresPayload,
   type MatchStatus,
@@ -91,21 +92,6 @@ function kickoffTime(iso: string | null, language: "mm" | "en"): string {
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-/**
- * Sort key for the competition list: the competition of the most relevant match
- * wins, so a league with a live game sits above one whose fixtures already ended.
- */
-function leaguePriority(matches: LiveMatch[]): Map<string, number> {
-  const rank: Record<MatchStatus, number> = { live: 0, scheduled: 1, finished: 2, other: 3 };
-  const best = new Map<string, number>();
-  matches.forEach((match) => {
-    const value = rank[match.status];
-    const current = best.get(match.leagueId);
-    if (current === undefined || value < current) best.set(match.leagueId, value);
-  });
-  return best;
 }
 
 export function LiveScores({ isLight, language }: LiveScoresProps) {
@@ -276,7 +262,6 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
 
   /** Competition chips, ordered by how relevant their fixtures are right now. */
   const leagueChips = useMemo(() => {
-    const priority = leaguePriority(matches);
     const counts = new Map<string, number>();
     matches.forEach((match) => counts.set(match.leagueId, (counts.get(match.leagueId) || 0) + 1));
     return leagues
@@ -287,9 +272,19 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
         hasLive: matches.some((m) => m.leagueId === league.id && m.status === "live"),
       }))
       .sort((a, b) => {
-        const pa = priority.get(a.id) ?? 9;
-        const pb = priority.get(b.id) ?? 9;
-        if (pa !== pb) return pa - pb;
+        // 1. Importance first, as a coarse tier: a fan opens this page for the
+        //    Premier League, not for whichever regional division happens to be
+        //    kicking off. Putting live matches ahead of everything was the
+        //    earlier behaviour and it buried the big leagues under Liga 1 and
+        //    Liga 1 (Romania/Algeria), which is exactly what it looked like.
+        const tier = leagueTier(a.country, a.name) - leagueTier(b.country, b.name);
+        if (tier !== 0) return tier;
+        // 2. Within a tier, anything being played right now comes first.
+        if (a.hasLive !== b.hasLive) return a.hasLive ? -1 : 1;
+        // 3. Then the feed's own order, which is curated by significance and is
+        //    what the upstream site itself displays.
+        if (a.order !== b.order) return a.order - b.order;
+        // 4. Alphabetical, only as a tie-break so the list is never arbitrary.
         return a.name.localeCompare(b.name);
       });
   }, [leagues, matches]);

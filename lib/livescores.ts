@@ -306,6 +306,89 @@ export function normalizeLiveScores(raw: unknown, date: string): LiveScoresPaylo
 }
 
 /**
+ * Case- and accent-insensitive form of a competition label.
+ *
+ * The feed writes "Süper Lig" with a real umlaut, and the same competition can
+ * arrive with or without it across days, so both sides get folded before they
+ * are compared.
+ */
+function fold(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Competitions a football fan expects at the top of a results page.
+ *
+ * A tier, not a full ranking: within a tier the feed's own `order` decides,
+ * which is what keeps the ordering stable from day to day. The feed already
+ * curates by importance (on a full matchday it opens with Premier League,
+ * LaLiga, Bundesliga, Serie A, Ligue 1), so re-sorting alphabetically was
+ * actively destroying information we already had.
+ */
+const TIER_ZERO_EXACT = new Set([
+  "england|premier league",
+  "spain|laliga",
+  "italy|serie a",
+  "germany|bundesliga",
+  "france|ligue 1",
+]);
+
+/** Continental competitions: the country *is* the competition here. */
+const TIER_ZERO_PREFIX = ["champions league|", "europa league|", "conference league|", "world|", "europe|"];
+
+const TIER_ONE_EXACT = new Set([
+  "england|championship",
+  "spain|laliga 2",
+  "italy|serie b",
+  "germany|2. bundesliga",
+  "france|ligue 2",
+  "portugal|primeira liga",
+  "netherlands|eredivisie",
+  "belgium|belgian pro league",
+  // `fold` strips the umlaut, so this is how "Süper Lig" actually arrives.
+  "turkiye|super lig",
+  "scotland|premiership",
+  "brazil|serie a",
+  "argentina|liga profesional",
+  "usa|mls",
+  "mexico|liga mx",
+  "saudi arabia|saudi professional league",
+  "international friendlies|friendlies",
+]);
+
+/** Domestic cups and second tiers of the big five, matched by prefix. */
+const TIER_ONE_PREFIX = [
+  "england|fa cup",
+  "england|efl cup",
+  "spain|copa del rey",
+  "italy|coppa italia",
+  "germany|dfb",
+  "france|coupe de france",
+  "portugal|portugal cup",
+];
+
+/**
+ * How prominently a competition deserves to be listed.
+ *
+ * 0 is the global headline set, 1 is the strong second band (big cups, second
+ * tiers, major non-European leagues), 2 is everything else. Deliberately a
+ * coarse bucket: a hard-coded 1..200 ranking would go stale, while a tier keeps
+ * the feed's own curation intact inside each band.
+ */
+export function leagueTier(country: string, name: string): 0 | 1 | 2 {
+  const key = `${fold(country)}|${fold(name)}`;
+  if (TIER_ZERO_EXACT.has(key)) return 0;
+  if (TIER_ZERO_PREFIX.some((prefix) => key.startsWith(prefix))) return 0;
+  if (TIER_ONE_EXACT.has(key)) return 1;
+  if (TIER_ONE_PREFIX.some((prefix) => key.startsWith(prefix))) return 1;
+  return 2;
+}
+
+/**
  * Client-side filtering for the competition picker and the team search.
  *
  * Kept here rather than in the component so the same rules can be tested:
