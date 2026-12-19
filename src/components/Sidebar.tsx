@@ -499,7 +499,7 @@ export function Sidebar({
                       onClick={onGoogleSignOut}
                       title={language === "mm" ? "Google Sign Out လုပ်ရန်" : "Sign out of Google"}
                       aria-label={language === "mm" ? "Google Sign Out လုပ်ရန်" : "Sign out of Google"}
-                      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors duration-150 ${
+                      className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg transition-colors duration-150 [@media(pointer:fine)]:md:h-8 [@media(pointer:fine)]:md:w-8 ${
                         isLight
                           ? "text-slate-500 hover:bg-red-50 hover:text-red-600"
                           : "text-slate-400 hover:bg-red-500/15 hover:text-red-400"
