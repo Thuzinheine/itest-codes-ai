@@ -3742,7 +3742,7 @@ export default function App() {
           aria-hidden="true"
           className={`pointer-events-none absolute inset-0 ${
             isLight
-              ? "bg-[radial-gradient(ellipse_at_top_left,_rgba(16,185,129,0.10),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(20,184,166,0.08),_transparent_50%)]"
+              ? "bg-[radial-gradient(ellipse_at_top_left,_rgba(30,41,59,0.05),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(20,24,28,0.04),_transparent_50%)]"
               : "bg-[radial-gradient(ellipse_at_top_left,_rgba(16,185,129,0.14),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(20,184,166,0.10),_transparent_50%)]"
           }`}
         />
