@@ -12,17 +12,24 @@
  */
 
 /**
- * Upstream crest CDN. No key and no auth: it is the public host LiveScore's own
- * pages load these PNGs from, and it answers 200 to a plain browser request.
+ * Upstream crest CDN, exactly the prefix LiveScore's own pages use. No key and no
+ * auth: it answers 200 to a plain browser request.
+ *
+ * `Img` in the feed is one of two shapes: `enet/1234.png` for the numerically
+ * keyed clubs and `teambadge/newcastle-united-2026.png` for the clubs that have
+ * an editorial badge. The first shape happens to exist on the older
+ * `lsm-static-prod` host too, which is why it looked like the whole feed worked;
+ * `teambadge/` answers 404 there, so Newcastle and every other rebranded club
+ * rendered as an initials badge. This host serves both shapes, so it is the only
+ * one that is safe to hard-code.
  *
  * The browser loads crests straight from here rather than through this app's
- * `/api/team-logo`. That proxy existed only to keep the page CSP closed, but it
- * made every crest depend on a backend hop — one screen asks for ~230 of them,
- * which tripped the rate limiter and, on a static host with no API at all, failed
- * every single one. A crest is public artwork: pointing at the CDN directly is
- * both simpler and strictly more reliable.
+ * `/api/team-logo`. That proxy made every crest depend on a backend hop: one
+ * screen asks for ~230 of them, which tripped the rate limiter, and on a static
+ * host with no API at all it failed every single one. A crest is public artwork,
+ * so pointing at the CDN directly is both simpler and more reliable.
  */
-export const LIVE_TEAM_LOGO_BASE = "https://lsm-static-prod.livescore.com/medium";
+export const LIVE_TEAM_LOGO_BASE = "https://storage.lsmedia1.com/images/team/medium";
 
 /** Upstream base. No key, no auth: it is the public CDN the site itself calls. */
 export const LIVESCORES_BASE = "https://prod-cdn-public-api.livescore.com/v1/api/app/date/soccer";
@@ -58,9 +65,9 @@ export interface LiveTeam {
   /** Club colour as `#rrggbb`, for the strip beside the name. */
   color: string | null;
   /**
-   * Upstream crest path, e.g. `enet/9823.png`. A path rather than a full URL:
-   * the browser asks this app's `/api/team-logo` for it so the page CSP stays
-   * closed and the CDN host never has to be trusted by the client.
+   * Upstream crest path, e.g. `enet/9823.png` or
+   * `teambadge/newcastle-united-2026.png`. A path rather than a full URL:
+   * `LIVE_TEAM_LOGO_BASE` is prefixed by whoever renders it.
    */
   logo: string | null;
   /** Current goals. Null before kick-off, when a real 0 would be a lie. */
@@ -213,9 +220,10 @@ function toShortName(team: UpstreamTeam | undefined, fallback: string): string {
 /**
  * Accept only a crest path from the feed's own CDN, never a full URL.
  *
- * The value is echoed back by the logo proxy, so a path containing `..`, a
- * scheme or a host is rejected here rather than sanitised later. Shape is
- * `enet/9823.png`, optionally with one sub-directory.
+ * The value is spliced straight into an `<img src>` and also echoed back by the
+ * logo proxy, so a path containing `..`, a scheme or a host is rejected here
+ * rather than sanitised later. Shape is `enet/9823.png` or
+ * `teambadge/newcastle-united-2026.png`: one sub-directory plus the file.
  */
 export function normalizeLogoPath(value: string | undefined): string | null {
   if (!value) return null;
