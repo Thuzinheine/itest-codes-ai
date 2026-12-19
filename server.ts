@@ -1580,18 +1580,18 @@ export async function createApp(
     res.json({ ok: true, sharedStore: Boolean(resolveKvConfig()) });
   });
 
-  // Crest images.
+  // Crest proxy — kept as a same-origin fallback, not the primary path.
   //
-  // The page CSP deliberately has no image host other than this origin, so the
-  // browser never talks to the crest CDN: it asks here, and this route fetches
-  // and re-serves the PNG. `normalizeLogoPath` has already rejected anything
-  // that is not a plain `enet/1234.png`-shaped path, which is what keeps this
-  // from becoming an open proxy for arbitrary URLs.
+  // The page now points `<img>` straight at the crest CDN, which is why the CSP
+  // lists that host. This route remains for two reasons: it normalises a path
+  // that has to survive an `<img src>` round trip, and it gives a single place to
+  // re-serve a crest if the CDN ever starts refusing browser requests.
   //
   // Deliberately *above* the auth guard: an `<img src>` cannot carry the
   // Authorization header, so a guarded route would render every crest broken.
   // What is served is public club artwork, never anything belonging to a user,
-  // and the path shape is whitelisted above.
+  // and `normalizeLogoPath` has already rejected anything that is not a plain
+  // `enet/1234.png`-shaped path, which is what stops this being an open proxy.
   app.get("/api/team-logo", teamLogoLimiter, asyncRoute(async (req, res) => {
     const logoPath = normalizeLogoPath(String(req.query.path || ""));
     if (!logoPath) {

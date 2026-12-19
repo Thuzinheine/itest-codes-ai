@@ -11,7 +11,17 @@
  * tests pin the status classification and the UTC timestamp parsing down.
  */
 
-/** Upstream crest CDN. Only the path is ever exposed to the client. */
+/**
+ * Upstream crest CDN. No key and no auth: it is the public host LiveScore's own
+ * pages load these PNGs from, and it answers 200 to a plain browser request.
+ *
+ * The browser loads crests straight from here rather than through this app's
+ * `/api/team-logo`. That proxy existed only to keep the page CSP closed, but it
+ * made every crest depend on a backend hop — one screen asks for ~230 of them,
+ * which tripped the rate limiter and, on a static host with no API at all, failed
+ * every single one. A crest is public artwork: pointing at the CDN directly is
+ * both simpler and strictly more reliable.
+ */
 export const LIVE_TEAM_LOGO_BASE = "https://lsm-static-prod.livescore.com/medium";
 
 /** Upstream base. No key, no auth: it is the public CDN the site itself calls. */

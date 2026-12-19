@@ -24,6 +24,7 @@ import { apiFetch } from "../lib/apiFetch";
 import {
   filterLiveMatches,
   leagueTier,
+  LIVE_TEAM_LOGO_BASE,
   type LiveMatch,
   type LiveScoresPayload,
   type MatchStatus,
@@ -354,12 +355,9 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   /**
    * Club crest, with the initials badge as the fallback.
    *
-   * The feed does not carry a crest for every club, so the image is allowed to
-   * fail: `failed` swaps in an initials badge that keeps the two rows aligned.
-   * The failure that was actually biting on phones was not a missing file but a
-   * burst of crest requests hitting the rate limiter, which is fixed on the
-   * server side; here the image simply loads eagerly, because the list is short
-   * and lazy loading deferred crests past the point the user had scrolled to.
+   * Loaded directly from the crest CDN. The feed does not carry a crest for
+   * every club, so the image is allowed to fail and `failed` swaps in an
+   * initials badge that keeps the two rows aligned.
    */
   const crest = (team: LiveMatch["home"], dimmed: boolean) => {
     const initials = team.short.slice(0, 3);
@@ -371,11 +369,15 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
       >
         {team.logo && !failedLogos.has(team.logo) ? (
           <img
-            src={`/api/team-logo?path=${encodeURIComponent(team.logo)}`}
+            src={`${LIVE_TEAM_LOGO_BASE}/${team.logo}`}
             alt=""
             width={28}
             height={28}
             decoding="async"
+            // Verbatim from the feed, so it is already a path this origin trusts.
+            // Sent with no referer: the CDN serves it either way, and there is no
+            // reason to tell a third party which page the visitor is reading.
+            referrerPolicy="no-referrer"
             onError={() => setFailedLogos((prev) => new Set(prev).add(team.logo!))}
             className="h-7 w-7 object-contain"
           />
