@@ -608,7 +608,7 @@ const SCAN_MODE_PRESETS: Record<
     models: ["gemini-4-hydrogen", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"],
     thinkingLevel: "medium",
     fastFallback: true,
-    hedgeMs: 9000,
+    hedgeMs: 16000,
     runNameCheck: true,
   },
 };
@@ -631,7 +631,9 @@ const MINIMAL_CAPABLE = /flash-lite/i;
 
 function thinkingConfigFor(model: string, level: string) {
   if (/^gemini-2\.5/.test(model)) {
-    return level === "minimal" || level === "low" ? { thinkingBudget: 0 } : { thinkingBudget: 1024 };
+    // Keep 2.5 thinking modest so fallback/accurate scans stay responsive inside
+    // serverless time limits instead of spending most of the budget on thoughts.
+    return level === "minimal" || level === "low" ? { thinkingBudget: 0 } : { thinkingBudget: 512 };
   }
   const safeLevel = level === "minimal" && !MINIMAL_CAPABLE.test(model) ? "low" : level;
   return { thinkingLevel: safeLevel as any };
@@ -728,6 +730,9 @@ async function callGeminiWithRetry(
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       const spent = Date.now() - chainStartedAt;
       if (spent > totalBudgetMs) {
+        if (lastError && Number(lastError?.status ?? lastError?.code) !== 504) {
+          throw lastError;
+        }
         const budgetError: any = new Error(
           `Scan exceeded ${Math.round(totalBudgetMs / 1000)}s (tried ${models.join(", ")}). Try Fast mode or retry later.`
         );
@@ -748,16 +753,17 @@ async function callGeminiWithRetry(
         let rejectHedgeEarly: ((err: unknown) => void) | undefined;
         let hedgeStarted = false;
         let hedge: Promise<{ response: any; model: string }> | undefined;
-        if (options.hedgeMs && nextModel) {
+        if (options.hedgeMs && nextModel && remainingBudget > options.hedgeMs + 4000) {
           hedge = new Promise((resolve, reject) => {
             rejectHedgeEarly = reject;
             hedgedTimer = setTimeout(() => {
+              const hedgeBudget = Math.min(totalBudgetMs - (Date.now() - chainStartedAt), requestTimeoutMs);
+              if (hedgeBudget < 4000) {
+                reject(toTimeoutError(nextModel));
+                return;
+              }
               hedgeStarted = true;
               console.warn(`Model ${model} still running after ${options.hedgeMs}ms; starting ${nextModel} in parallel.`);
-              const hedgeBudget = Math.max(
-                1500,
-                Math.min(totalBudgetMs - (Date.now() - chainStartedAt), requestTimeoutMs)
-              );
               callGeminiModel(ai, params, nextModel, thinkingLevel, hedgeBudget).then(
                 (response) => resolve({ response, model: nextModel }),
                 reject
@@ -780,7 +786,8 @@ async function callGeminiWithRetry(
           const winner = hedge
             ? await Promise.any([primary, hedge]).catch((aggErr: any) => {
                 const errors = Array.isArray(aggErr?.errors) ? aggErr.errors : [aggErr];
-                throw errors[0] ?? aggErr;
+                const nonTimeout = errors.find((e: any) => Number(e?.status ?? e?.code) !== 504);
+                throw nonTimeout ?? errors[0] ?? aggErr;
               })
             : await primary;
           if (winner.model !== model) {
@@ -983,8 +990,17 @@ async function callOpenRouterModel(opts: {
   jsonMode?: boolean;
 }): Promise<string> {
   const { apiKey, messages, model, targetUrl, maxTokens, timeoutMs, initialDisableReasoning, effectiveEffort, jsonMode = true } = opts;
+  const deadlineAt = Date.now() + timeoutMs;
   let activeMaxTokens = maxTokens;
   const attempt = async (disableReasoning: boolean, useJsonFormat: boolean, omitReasoning = false) => {
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs < 2000) {
+      const timeoutErr: any = new Error(describeOpenRouterTimeout(model, timeoutMs));
+      timeoutErr.provider = "openrouter";
+      timeoutErr.status = 504;
+      timeoutErr.retryable = true;
+      throw timeoutErr;
+    }
     let resp: Response;
     const body: Record<string, any> = {
       model,
@@ -1005,7 +1021,7 @@ async function callOpenRouterModel(opts: {
           Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(remainingMs),
       });
     } catch (fetchErr: any) {
       if (fetchErr?.name === "TimeoutError" || fetchErr?.name === "AbortError") {
@@ -2595,7 +2611,9 @@ CRITICAL ACCURACY RULES:
       let rawResponseText = "";
       let parallelNameCheckPromise: Promise<Map<number, { homeTeam: string; awayTeam: string }> | null> | null = null;
 
-      const totalScanBudgetMs = Number(process.env.SCAN_TIMEOUT_MS || 55000);
+      const totalScanBudgetMs = Number(
+        process.env.SCAN_TIMEOUT_MS || (process.env.VERCEL ? 50000 : 55000)
+      );
       const nameCheckMs = Number(process.env.NAME_CHECK_TIMEOUT_MS || 18000);
       const shouldRunNameCheck = sheetType === "local" && Boolean(image) && preset.runNameCheck && nameCheckMs > 0;
       const mainScanBudgetMs = totalScanBudgetMs;
@@ -2617,7 +2635,9 @@ CRITICAL ACCURACY RULES:
           contentParts.push({ type: "text", text: `${sheetType.toUpperCase()} text notes:\n${text}` });
         }
 
-        const openRouterCallTimeoutMs = mode === "fast" ? 16_000 : mode === "balanced" ? 25_000 : 38_000;
+        // Keep accurate timeout below the total budget so fallback models still
+        // get a chance if the primary reasoning model stalls.
+        const openRouterCallTimeoutMs = mode === "fast" ? 16_000 : mode === "balanced" ? 25_000 : 30_000;
         const openRouterMaxTokens = mode === "fast" ? 6144 : 8192;
         // The extra name-check call spends another request, so skip it when
         // every saved connection is on a free-tier model.
@@ -2740,10 +2760,10 @@ CRITICAL ACCURACY RULES:
             },
             {
               models: nameModels,
-              thinkingLevel: mode === "accurate" ? "low" : "minimal",
+              thinkingLevel: "minimal",
               maxRetries: 1,
-              hedgeMs: 4000,
-              totalBudgetMs: Math.min(nameCheckMs + 4000, 22_000),
+              hedgeMs: mode === "accurate" ? undefined : 4000,
+              totalBudgetMs: Math.min(nameCheckMs + 2000, 18_000),
             }
           )
             .then((nameResponse) => {
@@ -2789,6 +2809,14 @@ CRITICAL ACCURACY RULES:
         );
 
         rawResponseText = response.text || "";
+        if (!rawResponseText.trim()) {
+          const finishReason = (response as any)?.candidates?.[0]?.finishReason;
+          const err: any = new Error(
+            `Gemini returned an empty response${finishReason ? ` (finishReason: ${finishReason})` : ""}. Try Fast mode or retry.`
+          );
+          err.status = 502;
+          throw err;
+        }
         console.log(
           `[scan ${sheetType}/${mode}] completed via gemini in ${Date.now() - scanStartedAt}ms ` +
             `(thoughts: ${(response as any)?.usageMetadata?.thoughtsTokenCount ?? 0} tokens)`
@@ -2803,34 +2831,36 @@ CRITICAL ACCURACY RULES:
       let nameCheckRan = false;
       if (parallelNameCheckPromise && parsed.scannedMatches.length > 0) {
         try {
-          const remaining = Math.max(1500, totalScanBudgetMs - (Date.now() - scanStartedAt));
-          const alt = await Promise.race([
-            parallelNameCheckPromise,
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(remaining, 8000))),
-          ]);
-          if (alt && alt.size > 0) {
-            nameCheckRan = true;
-            let agree = 0;
-            let differ = 0;
-            parsed.scannedMatches = parsed.scannedMatches.map((row: any, idx: number) => {
-              const second = alt.get(idx);
-              if (!second) return { ...row, nameCheck: "unchecked" };
-              const same =
-                teamNameKey(second.homeTeam) === teamNameKey(row.homeTeam) &&
-                teamNameKey(second.awayTeam) === teamNameKey(row.awayTeam);
-              if (same) agree++;
-              else differ++;
-              return {
-                ...row,
-                nameCheck: same ? "ok" : "diff",
-                nameAltHome: same ? "" : second.homeTeam,
-                nameAltAway: same ? "" : second.awayTeam,
-              };
-            });
-            console.log(
-              `[scan ${sheetType}/${mode}] name check: ${agree} agree, ${differ} differ ` +
-                `(${Date.now() - scanStartedAt}ms total)`
-            );
+          const remaining = totalScanBudgetMs - (Date.now() - scanStartedAt);
+          if (remaining > 2000) {
+            const alt = await Promise.race([
+              parallelNameCheckPromise,
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(remaining, 6000))),
+            ]);
+            if (alt && alt.size > 0) {
+              nameCheckRan = true;
+              let agree = 0;
+              let differ = 0;
+              parsed.scannedMatches = parsed.scannedMatches.map((row: any, idx: number) => {
+                const second = alt.get(idx);
+                if (!second) return { ...row, nameCheck: "unchecked" };
+                const same =
+                  teamNameKey(second.homeTeam) === teamNameKey(row.homeTeam) &&
+                  teamNameKey(second.awayTeam) === teamNameKey(row.awayTeam);
+                if (same) agree++;
+                else differ++;
+                return {
+                  ...row,
+                  nameCheck: same ? "ok" : "diff",
+                  nameAltHome: same ? "" : second.homeTeam,
+                  nameAltAway: same ? "" : second.awayTeam,
+                };
+              });
+              console.log(
+                `[scan ${sheetType}/${mode}] name check: ${agree} agree, ${differ} differ ` +
+                  `(${Date.now() - scanStartedAt}ms total)`
+              );
+            }
           }
         } catch (nameErr: any) {
           console.warn("[scan] name check join skipped:", String(nameErr?.message || nameErr).slice(0, 200));

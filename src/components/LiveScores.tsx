@@ -618,7 +618,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   };
 
   return (
-    <div className="space-y-3.5 sm:space-y-4 animate-fadeIn">
+    <div className="w-full max-w-full min-w-0 overflow-x-hidden space-y-3.5 sm:space-y-4 animate-fadeIn">
       {/* Compact heading + refresh */}
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0 flex items-center gap-2">
@@ -654,14 +654,14 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
       </div>
 
       {/* Single-row day stepper with icon calendar picker */}
-      <div className={`flex items-center gap-1 sm:gap-1.5 rounded-2xl border p-1.5 ${card}`}>
+      <div className={`flex w-full min-w-0 items-center gap-1 sm:gap-1.5 rounded-2xl border p-1 sm:p-1.5 ${card}`}>
         <button
           type="button"
           onClick={() => setDate((d) => shiftDate(d, -1))}
           aria-label={language === "mm" ? "ယမန်နေ့" : "Previous day"}
-          className={`inline-flex h-10 w-9 sm:w-10 shrink-0 items-center justify-center rounded-xl transition-colors duration-150 ${chipIdle}`}
+          className={`inline-flex h-9 w-8 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl transition-colors duration-150 ${chipIdle}`}
         >
-          <ChevronLeft className="h-4.5 w-4.5" />
+          <ChevronLeft className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
         </button>
 
         <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-1.5">
@@ -673,7 +673,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
                 key={target}
                 type="button"
                 onClick={() => setDate(target)}
-                className={`h-10 flex-1 sm:flex-none whitespace-nowrap rounded-xl px-2 sm:px-3.5 text-xs sm:text-sm font-bold transition-colors duration-150 ${
+                className={`h-9 sm:h-10 min-w-0 flex-1 sm:flex-none truncate whitespace-nowrap rounded-xl px-1.5 sm:px-3.5 text-[11px] sm:text-sm font-bold transition-colors duration-150 ${
                   active ? chipActive : chipIdle
                 }`}
               >
@@ -694,9 +694,9 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           type="button"
           onClick={() => setDate((d) => shiftDate(d, 1))}
           aria-label={language === "mm" ? "နောက်နေ့" : "Next day"}
-          className={`inline-flex h-10 w-9 sm:w-10 shrink-0 items-center justify-center rounded-xl transition-colors duration-150 ${chipIdle}`}
+          className={`inline-flex h-9 w-8 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl transition-colors duration-150 ${chipIdle}`}
         >
-          <ChevronRight className="h-4.5 w-4.5" />
+          <ChevronRight className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
         </button>
 
         <button
@@ -715,11 +715,11 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           }}
           aria-label={language === "mm" ? "ရက်စွဲ ရွေးရန်" : "Pick a date"}
           title={describeDate(date, language)}
-          className={`relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors duration-150 ${
+          className={`relative inline-flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl transition-colors duration-150 ${
             !isPresetDate ? chipActive : chipIdle
           }`}
         >
-          <CalendarDays className="h-4.5 w-4.5" />
+          <CalendarDays className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
           <input
             ref={dateInputRef}
             type="date"
@@ -780,13 +780,13 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           arrow buttons appear at whichever edge still has hidden chips, so a
           desktop user gets an obvious control and a phone user just swipes. */}
       {leagueChips.length > 1 && (
-        <div className="relative">
+        <div className="relative w-full max-w-full min-w-0">
           <div
             ref={chipStripRef}
             tabIndex={0}
             role="group"
             aria-label={copy.competitionsLabel}
-            className="-mx-shell flex snap-x gap-2 overflow-x-auto px-shell pb-1 md:mx-0 md:px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60"
+            className="flex w-full max-w-full snap-x gap-2 overflow-x-auto overscroll-x-contain pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60"
           >
             <button
               type="button"

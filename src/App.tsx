@@ -2091,7 +2091,10 @@ export default function App() {
   const MIN_SCAN_IMAGE_WIDTH = 1600;
   // Vercel's serverless request body limit is 4.5 MB, and the image travels as
   // base64 inside JSON (+33%). Keep the encoded payload comfortably below it.
-  const MAX_SCAN_IMAGE_BYTES = 3_200_000;
+  const MAX_SCAN_IMAGE_BYTES = 3_000_000;
+  // Cap canvas dimensions so extremely tall scrolling screenshots cannot stay
+  // 1290x7000+ and trigger Vercel 413 payload errors or vision timeouts.
+  const MAX_SCAN_CANVAS_SIDE = 4096;
 
   const optimizeScanImage = (file: File, mode: "fast" | "balanced" | "accurate" = scanMode): Promise<string> =>
     new Promise((resolve) => {
@@ -2123,9 +2126,13 @@ export default function App() {
           return;
         }
         let scale = needsResize ? maxSide / longestSide : 1;
-        // Never let a tall sheet narrow below the readable width.
+        // Never let a tall sheet narrow below the readable width, while keeping
+        // the longest side capped at MAX_SCAN_CANVAS_SIDE for mobile uploads.
         if (w * scale < minWidth) {
           scale = Math.min(1, minWidth / w);
+        }
+        if (longestSide * scale > MAX_SCAN_CANVAS_SIDE) {
+          scale = MAX_SCAN_CANVAS_SIDE / longestSide;
         }
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(w * scale);
@@ -2163,8 +2170,9 @@ export default function App() {
               });
 
             let dataUrl = await encode(initialQuality);
-            if (dataUrl.length > MAX_SCAN_IMAGE_BYTES) {
-              dataUrl = await encode(0.72);
+            for (const q of [0.72, 0.62]) {
+              if (dataUrl.length <= MAX_SCAN_IMAGE_BYTES) break;
+              dataUrl = await encode(q);
             }
             if (!dataUrl) throw new Error("Empty image");
             resolve(dataUrl);
@@ -2236,12 +2244,13 @@ export default function App() {
     dataUrl: string | null,
     mode: "fast" | "balanced" | "accurate"
   ): Promise<string | null> => {
-    if (!dataUrl || mode === "accurate" || !/^data:image\/[a-z0-9.+-]+;base64,/i.test(dataUrl)) {
+    if (!dataUrl || !/^data:image\/[a-z0-9.+-]+;base64,/i.test(dataUrl)) {
       return Promise.resolve(dataUrl);
     }
-    const maxSide = mode === "fast" ? 2000 : 2560;
-    const minWidth = mode === "fast" ? 1280 : 1500;
-    const quality = mode === "fast" ? 0.78 : 0.82;
+    const maxSide = mode === "fast" ? 2000 : mode === "balanced" ? 2560 : 2800;
+    const minWidth = mode === "fast" ? 1280 : mode === "balanced" ? 1500 : 1600;
+    const quality = mode === "fast" ? 0.78 : mode === "balanced" ? 0.82 : 0.84;
+    const targetBytes = mode === "fast" ? 750_000 : mode === "balanced" ? 1_400_000 : 2_600_000;
 
     return new Promise((resolve) => {
       const img = new Image();
@@ -2249,7 +2258,6 @@ export default function App() {
         const w = img.naturalWidth;
         const h = img.naturalHeight;
         const longestSide = Math.max(w, h);
-        const targetBytes = mode === "fast" ? 750_000 : 1_400_000;
         const needsResize = longestSide > maxSide;
         if (!needsResize && dataUrl.length <= targetBytes) {
           resolve(dataUrl);
@@ -2258,6 +2266,9 @@ export default function App() {
         let scale = needsResize ? maxSide / longestSide : 1;
         if (w * scale < minWidth) {
           scale = Math.min(1, minWidth / w);
+        }
+        if (longestSide * scale > MAX_SCAN_CANVAS_SIDE) {
+          scale = MAX_SCAN_CANVAS_SIDE / longestSide;
         }
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(w * scale);
@@ -2269,23 +2280,38 @@ export default function App() {
         }
         ctx.imageSmoothingQuality = "high";
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        canvas.toBlob(
-          (blob) => {
-            if (!blob) {
-              resolve(dataUrl);
-              return;
+
+        const encode = (q: number) =>
+          new Promise<string>((res, rej) => {
+            canvas.toBlob(
+              (blob) => {
+                if (!blob) {
+                  rej(new Error("Image encoding failed"));
+                  return;
+                }
+                const reader = new FileReader();
+                reader.onloadend = () => res(String(reader.result || ""));
+                reader.onerror = () => rej(reader.error || new Error("Image read failed"));
+                reader.readAsDataURL(blob);
+              },
+              "image/jpeg",
+              q
+            );
+          });
+
+        void (async () => {
+          try {
+            let best = await encode(quality);
+            for (const q of [0.72, 0.62]) {
+              if (best.length <= MAX_SCAN_IMAGE_BYTES) break;
+              const next = await encode(q);
+              if (next && next.length < best.length) best = next;
             }
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              const resized = String(reader.result || "");
-              resolve(resized && resized.length < dataUrl.length ? resized : dataUrl);
-            };
-            reader.onerror = () => resolve(dataUrl);
-            reader.readAsDataURL(blob);
-          },
-          "image/jpeg",
-          quality
-        );
+            resolve(best && best.length < dataUrl.length ? best : dataUrl);
+          } catch {
+            resolve(dataUrl);
+          }
+        })();
       };
       img.onerror = () => resolve(dataUrl);
       img.src = dataUrl;
@@ -2438,14 +2464,27 @@ export default function App() {
     setOnlineBatchStatus(onlineImages.length > 1 ? { current: 1, total: onlineImages.length } : null);
     setError(null);
     try {
-      const [localMatches, onlineMatches] = await Promise.all([
-        executeBatchScan(localImages, localText, "local", (current, total) => {
+      let localMatches: ScannedMatch[];
+      let onlineMatches: ScannedMatch[];
+      if (scanMode === "accurate") {
+        // In Accurate mode, scan sequentially so both heavy vision requests
+        // do not hit the same API key simultaneously and trigger 429/timeouts.
+        localMatches = await executeBatchScan(localImages, localText, "local", (current, total) => {
           if (total > 1) setLocalBatchStatus({ current, total });
-        }),
-        executeBatchScan(onlineImages, onlineText, "online", (current, total) => {
+        });
+        onlineMatches = await executeBatchScan(onlineImages, onlineText, "online", (current, total) => {
           if (total > 1) setOnlineBatchStatus({ current, total });
-        }),
-      ]);
+        });
+      } else {
+        [localMatches, onlineMatches] = await Promise.all([
+          executeBatchScan(localImages, localText, "local", (current, total) => {
+            if (total > 1) setLocalBatchStatus({ current, total });
+          }),
+          executeBatchScan(onlineImages, onlineText, "online", (current, total) => {
+            if (total > 1) setOnlineBatchStatus({ current, total });
+          }),
+        ]);
+      }
 
       setLocalScanned(localMatches);
       setOnlineScanned(onlineMatches);
@@ -3971,7 +4010,7 @@ export default function App() {
       />
 
       {/* Main Content Area — the only column that scrolls. */}
-      <div ref={scrollRef} className="flex-1 flex flex-col min-w-0 overflow-y-auto">
+      <div ref={scrollRef} className="flex-1 flex flex-col min-w-0 overflow-y-auto overflow-x-hidden">
         {/* Top bar — same h-header height and same px-shell gutter as the
             page below it. Left: page title. Right: site-wide search.
             Phones hide it on downward scroll and bring it back on any upward
