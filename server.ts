@@ -1638,7 +1638,7 @@ export async function createApp(
   const LIVE_SCORES_TTL_MS = 45_000;
   /** How long a failed refresh may still answer from memory. */
   const LIVE_SCORES_STALE_MS = 10 * 60_000;
-  const LIVE_SCORES_TIMEOUT_MS = 8_000;
+  const LIVE_SCORES_TIMEOUT_MS = Math.max(4000, Number(process.env.LIVE_SCORES_TIMEOUT_MS || 12_000));
   const liveScoresCache = new Map<string, { fetchedAt: number; payload: LiveScoresPayload }>();
   /** Crest bytes, shared across warm invocations. Small PNGs, capped. */
   const liveLogoCache = new Map<string, { fetchedAt: number; body: Buffer }>();

@@ -154,7 +154,6 @@ export const LiveScores = memo(function LiveScores({ isLight, language }: LiveSc
   const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
   const requestId = useRef(0);
   const chipStripRef = useRef<HTMLDivElement | null>(null);
-  const dateInputRef = useRef<HTMLInputElement | null>(null);
   /** Which edges still hide chips, so the arrow buttons only appear when useful. */
   const [edges, setEdges] = useState({ left: false, right: false });
 
@@ -241,6 +240,47 @@ export const LiveScores = memo(function LiveScores({ isLight, language }: LiveSc
   }, [date, load]);
 
   const current = days[date];
+
+  /**
+   * Warm the neighbouring days in the background once the current day is in.
+   * An uncached day takes the upstream several seconds, so the day chips and
+   * arrows should not drop to a skeleton every time they are tapped.
+   */
+  const prefetchDay = useCallback(async (targetDate: string) => {
+    try {
+      const response = await apiFetch(`/api/live-scores?date=${targetDate}`);
+      const body = await response.json().catch(() => null);
+      if (!response.ok || !body?.ok) return;
+      setDays((prev) =>
+        prev[targetDate]
+          ? prev
+          : {
+              ...prev,
+              [targetDate]: {
+                payload: body as LiveScoresPayload,
+                stale: Boolean(body.stale),
+                loadedAt: Date.now(),
+              },
+            }
+      );
+    } catch {
+      // Best-effort: a failed prefetch never shows an error.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (loading || !current) return;
+    const timer = window.setTimeout(() => {
+      const nextDate = shiftDate(date, 1);
+      const prevDate = shiftDate(date, -1);
+      if (!days[nextDate]) void prefetchDay(nextDate);
+      if (!days[prevDate]) void prefetchDay(prevDate);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+    // `days` is deliberately excluded: a prefetch must not re-trigger itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [date, loading, current, prefetchDay]);
+
   const hasLive = Boolean(current?.payload.matches.some((match) => match.status === "live"));
 
   // Self-refresh only while something is actually being played.
@@ -624,7 +664,7 @@ export const LiveScores = memo(function LiveScores({ isLight, language }: LiveSc
   };
 
   return (
-    <div className="w-full max-w-full min-w-0 overflow-x-hidden space-y-3.5 sm:space-y-4 animate-fadeIn">
+    <div className="w-full max-w-full min-w-0 overflow-x-clip space-y-3.5 sm:space-y-4 animate-fadeIn">
       {/* Compact heading + refresh */}
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0 flex items-center gap-2">
@@ -705,37 +745,28 @@ export const LiveScores = memo(function LiveScores({ isLight, language }: LiveSc
           <ChevronRight className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
         </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            const el = dateInputRef.current;
-            if (!el) return;
-            if (typeof el.showPicker === "function") {
-              try {
-                el.showPicker();
-                return;
-              } catch {}
-            }
-            el.focus();
-            el.click();
-          }}
-          aria-label={language === "mm" ? "ရက်စွဲ ရွေးရန်" : "Pick a date"}
+        {/* The invisible date input sits directly over this control: iOS only
+            opens its native picker from a tap on the input itself (showPicker
+            is a no-op there). Unconstrained, WebKit gives a date input a 98px
+            min-width, which pushed the strip 57px wider than the card: tapping
+            a day button then scrolled the whole page sideways by that amount.
+            min-w-0 + overflow-hidden pin it to the 36px control. */}
+        <label
           title={describeDate(date, language)}
-          className={`relative inline-flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl transition-colors duration-150 ${
+          className={`relative inline-flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-xl transition-colors duration-150 ${
             !isPresetDate ? chipActive : chipIdle
           }`}
         >
-          <CalendarDays className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
+          <CalendarDays className="h-4 w-4 sm:h-4.5 sm:w-4.5" aria-hidden="true" />
           <input
-            ref={dateInputRef}
             type="date"
             value={date}
             onChange={(event) => event.target.value && setDate(event.target.value)}
-            tabIndex={-1}
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 h-full w-full opacity-0"
+            aria-label={language === "mm" ? "ရက်စွဲ ရွေးရန်" : "Pick a date"}
+            className="absolute inset-0 m-0 h-full w-full max-w-full min-w-0 cursor-pointer appearance-none border-0 bg-transparent p-0 text-transparent opacity-0"
+            style={{ fontSize: "16px" }}
           />
-        </button>
+        </label>
       </div>
 
       {/* Search + live-only toggle side-by-side on both mobile and desktop */}
@@ -882,6 +913,10 @@ export const LiveScores = memo(function LiveScores({ isLight, language }: LiveSc
       {/* Body */}
       {loading && !current ? (
         <div className="space-y-4" aria-busy="true" aria-label={copy.updating}>
+          <p className={`flex items-center justify-center gap-2 text-xs ${muted}`}>
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            {copy.updating}
+          </p>
           {[0, 1].map((group) => (
             <div key={group} className={`overflow-hidden rounded-2xl border ${card}`}>
               <div
