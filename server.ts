@@ -940,7 +940,7 @@ function describeOpenRouterError(data: any, status: number): string {
 /** Free variants (and the auto router) share a thin quota; treat them alike. */
 function isFreeOpenRouterModel(modelId: string): boolean {
   const id = String(modelId || "").trim().toLowerCase();
-  return /:free(?:$|[:/])/.test(id) || id === "openrouter/free" || id === "openrouter/auto";
+  return /(?::|-)free(?:$|[:/])/.test(id) || id === "openrouter/free" || id === "openrouter/auto";
 }
 
 /**
@@ -953,13 +953,15 @@ function modelAcceptsImages(modelId: string): boolean {
   const id = String(modelId || "").trim().toLowerCase();
   if (id === "openrouter/free" || id === "openrouter/auto") return true;
   if (
-    /vision|vl\b|gemma-[34]|\bgemini\b|\bgpt-[45]|\bo[34]-|\bclaude-(3|4|sonnet|opus|haiku)|pixtral|llava|qwen2\.5-vl|qwen3-vl|qwen-vl|-vl-|llama-4|grok-2-vision|grok-4|mistral-small-3|internvl|glm-4v|kimi-vl|step-1o|minicpm|nanonets|moondream/.test(
+    /vision|vl\b|gemma-[34]|\bgemini\b|\bgpt-[45]|\bo[34]-|\bclaude-(3|4|sonnet|opus|haiku)|pixtral|llava|qwen2\.5-vl|qwen3-vl|qwen-vl|-vl-|llama-4|grok-2-vision|grok-4|mistral-small-3|internvl|glm-4(\.[56])?v|kimi-vl|step-1o|minicpm|nanonets|moondream|deepseek[-/]?(?:deepseek[-/]?)?(?:v4|flash|vl)/.test(
       id
     )
   ) {
     return true;
   }
-  return !/deepseek|llama-3\.(1|2|3)-(?!.*vision)|qwen[23]-(7b|14b|32b|72b|235b)|mistral-7b|mixtral|phi-|gemma-2|hermes|dolphin|nous/i.test(id);
+  return !/deepseek[-/]?(?:deepseek[-/]?)?(?:r1|v[123]|chat|coder|prover)|llama-3\.(1|2|3)-(?!.*vision)|qwen[23]-(7b|14b|32b|72b|235b)|mistral-7b|mixtral|phi-|gemma-2|hermes|dolphin|nous/i.test(
+    id
+  );
 }
 function extractOpenRouterContent(data: any): string {
   const content = data?.choices?.[0]?.message?.content;
@@ -1172,20 +1174,44 @@ async function callOpenRouter(
   const ordered = openRouterConnectionPool.orderBy(connections, openRouterConnectionIdentity);
   const startedAt = Date.now();
   const tried: string[] = [];
-  const attemptedStatuses: number[] = [];
+  const openRouterHostStatuses: number[] = [];
+  const connectionErrors: Array<{ model: string; host: string; status: number; message: string }> = [];
   let lastError: any = null;
 
-  // One connection is one key + endpoint + model bundle. When it fails for any
-  // reason — out of credit, rate limited, invalid key, model missing, timeout —
-  // the next saved connection is tried automatically.
-  for (let index = 0; index < ordered.length; index += 1) {
-    const connection = ordered[index];
-    if (hasImage && !modelAcceptsImages(connection.model)) {
-      console.warn(
-        `[openrouter] skipping connection #${index + 1}: ${connection.model} is text-only, the request has an image`
-      );
-      continue;
+  const isOpenRouterHost = (endpoint: string): boolean => {
+    try {
+      return /(^|\.)openrouter\.ai$/i.test(new URL(endpoint).hostname);
+    } catch {
+      return false;
     }
+  };
+  const endpointHost = (endpoint: string): string => {
+    try {
+      return new URL(endpoint).hostname;
+    } catch {
+      return endpoint;
+    }
+  };
+
+  // One connection is one key + endpoint + model bundle. For image scans, try
+  // likely-vision models first; if none match our heuristic (e.g. a new model
+  // or custom OpenAI-compatible alias), still try the saved connections and let
+  // the endpoint itself accept or reject the image instead of blocking locally.
+  const orderedForRequest = hasImage
+    ? (() => {
+        const visionLikely = ordered.filter((c) => modelAcceptsImages(c.model));
+        return visionLikely.length > 0 ? visionLikely : ordered;
+      })()
+    : ordered;
+  // Share the budget across multiple saved connections so one slow endpoint
+  // cannot starve the remaining working connection.
+  const perConnectionTimeoutMs =
+    orderedForRequest.length > 1
+      ? Math.min(callTimeoutMs, Math.max(12_000, Math.floor(totalBudgetMs * 0.55)))
+      : callTimeoutMs;
+
+  for (let index = 0; index < orderedForRequest.length; index += 1) {
+    const connection = orderedForRequest[index];
     const remaining = totalBudgetMs - (Date.now() - startedAt);
     if (remaining < 3000) break;
     tried.push(connection.model);
@@ -1204,31 +1230,39 @@ async function callOpenRouter(
         model: connection.model,
         targetUrl: connection.endpoint,
         maxTokens,
-        timeoutMs: Math.min(callTimeoutMs, remaining),
+        timeoutMs: Math.min(perConnectionTimeoutMs, remaining),
         initialDisableReasoning,
         effectiveEffort,
         jsonMode: options.jsonMode ?? true,
       });
       if (index > 0) {
         console.log(
-          `[openrouter] answered by connection #${index + 1}/${ordered.length} (${connection.model}) after ${Date.now() - startedAt}ms`
+          `[openrouter] answered by connection #${index + 1}/${orderedForRequest.length} (${connection.model}) after ${Date.now() - startedAt}ms`
         );
       }
       return content;
     } catch (err: any) {
       lastError = err;
       const status = Number(err?.status) || 0;
-      attemptedStatuses.push(status);
+      if (isOpenRouterHost(connection.endpoint)) {
+        openRouterHostStatuses.push(status);
+      }
+      connectionErrors.push({
+        model: connection.model,
+        host: endpointHost(connection.endpoint),
+        status,
+        message: String(err?.message || err).replace(/\s+/g, " ").trim().slice(0, 200),
+      });
       if (err?.fatal) break;
       const keyLevelFailure = status === 401 || status === 402 || status === 403 || status === 429;
       if (keyLevelFailure) {
         openRouterConnectionPool.noteIdentityFailure(openRouterConnectionIdentity(connection), status);
         console.warn(
-          `[openrouter] connection #${index + 1} rejected (HTTP ${status || "?"}); trying the next connection`
+          `[openrouter] connection #${index + 1} (${connection.model} @ ${endpointHost(connection.endpoint)}) rejected (HTTP ${status || "?"}); trying the next connection`
         );
-      } else if (index < ordered.length - 1) {
+      } else if (index < orderedForRequest.length - 1) {
         console.warn(
-          `[openrouter] connection #${index + 1} (${connection.model}) failed after ${Date.now() - startedAt}ms (${String(err?.message || err).slice(0, 120)}); trying the next connection`
+          `[openrouter] connection #${index + 1} (${connection.model} @ ${endpointHost(connection.endpoint)}) failed after ${Date.now() - startedAt}ms (${String(err?.message || err).slice(0, 120)}); trying the next connection`
         );
       }
     }
@@ -1236,16 +1270,11 @@ async function callOpenRouter(
 
   // If saved openrouter.ai connections hit 402 (credits exhausted), 404/400 (retired/invalid model slug),
   // 429, or 504 timeout, automatically fall back across reliable OpenRouter vision/free models.
-  const openRouterHostConns = ordered.filter((c) => {
-    try {
-      return /(^|\.)openrouter\.ai$/i.test(new URL(c.endpoint).hostname);
-    } catch {
-      return false;
-    }
-  });
-  const allAuthFailed = attemptedStatuses.length > 0 && attemptedStatuses.every((s) => s === 401 || s === 403);
-  if (openRouterHostConns.length > 0 && !lastError?.fatal && !allAuthFailed) {
-    const any402 = attemptedStatuses.includes(402);
+  const openRouterHostConns = ordered.filter((c) => isOpenRouterHost(c.endpoint));
+  const allOpenRouterAuthFailed =
+    openRouterHostStatuses.length > 0 && openRouterHostStatuses.every((s) => s === 401 || s === 403);
+  if (openRouterHostConns.length > 0 && !lastError?.fatal && !allOpenRouterAuthFailed) {
+    const any402 = openRouterHostStatuses.includes(402);
     const triedModels = new Set(tried);
     const fallbackPool = [
       ...(any402 ? [] : OPENROUTER_VISION_PAID_FALLBACKS),
@@ -1296,6 +1325,18 @@ async function callOpenRouter(
     throw badRequestError(
       "OpenRouter အတွက် ပုံဖတ်နိုင်သော (image) model မရှိပါ။ Settings တွင် image ပံ့ပိုးသော model ရွေးပါ။"
     );
+  }
+  if (connectionErrors.length > 1) {
+    const summary = connectionErrors
+      .map((entry, idx) => {
+        const statusTag = entry.status ? `HTTP ${entry.status}` : "error";
+        return `#${idx + 1} ${entry.model} @ ${entry.host} (${statusTag}): ${entry.message}`;
+      })
+      .join(" | ");
+    const wrapped: any = new Error(summary);
+    wrapped.status = lastError?.status || connectionErrors[connectionErrors.length - 1].status || 502;
+    wrapped.provider = "openrouter";
+    throw wrapped;
   }
   if (lastError && tried.length > 1) {
     const suffix = ` (tried: ${tried.join(" → ")})`;
@@ -1818,34 +1859,16 @@ export async function createApp(
         return res.status(400).json({ error: "AI ဝန်ဆောင်မှု ရွေးချယ်မှု မမှန်ပါ။" });
       }
 
-      const normalizedLeagueQuery = leagueName.replace(/\s+/g, "");
-      const leagueHint =
-        /ပြင်သစ်|french\s*ligue|^လီဂူ(?!း?ဝမ်း)|^လီဂူးဝမ်း/i.test(normalizedLeagueQuery)
-          ? "France Ligue 1"
-          : /အင်္ဂလန်|ပရီမီယာ/i.test(normalizedLeagueQuery)
-          ? "England Premier League"
-          : /စပိန်|လာလီဂါ/i.test(normalizedLeagueQuery)
-          ? "Spain La Liga"
-          : /အီတလီ|စီးရီးအေ/i.test(normalizedLeagueQuery)
-          ? "Italy Serie A"
-          : /ဂျာမန်|ဘွန်ဒစ်လီဂါ/i.test(normalizedLeagueQuery)
-          ? "Germany Bundesliga"
-          : /ချန်ပီယံလိဂ်/i.test(normalizedLeagueQuery)
-          ? "UEFA Champions League"
-          : /ယူရိုပါလိဂ်/i.test(normalizedLeagueQuery)
-          ? "UEFA Europa League"
-          : "";
-      const competitionLabel = leagueHint && !leagueName.toLowerCase().includes(leagueHint.toLowerCase())
-        ? `${leagueName} (${leagueHint})`
-        : leagueName;
-
-      const prompt = `Create a roster of the current teams in the football competition "${competitionLabel}"${seasonName ? ` for the ${seasonName} season` : ""}.
-Note: League names may be written in informal Burmese shorthand (for example, "ပြင်သစ်လီဂူ" means French Ligue 1, "စပိန်လာလီဂါ" means La Liga, "အီတလီစီးရီးအေ" means Serie A, "ဂျာမန်ဘွန်ဒစ်လီဂါ" means Bundesliga). Always interpret the Burmese league name accurately and return all clubs in that league.
-For each club, return:
+      const prompt = `Create a roster of the current teams in the football competition "${leagueName}"${seasonName ? ` for the ${seasonName} season` : ""}.
+Important rules for interpreting the competition name:
+- The user may request ANY football competition from ANY country worldwide — including top-flight leagues, lower divisions (2nd/3rd/4th tier, etc.), domestic cups, women's/youth leagues, continental tournaments (e.g. UEFA, AFC, CAF, CONMEBOL, CONCACAF), or national-team tournaments.
+- The name may be written in Burmese, informal Burmese shorthand, English, or a mix of both.
+- Match the EXACT country AND EXACT division/tier/cup requested. Never substitute a country's top division when the user asks for a lower tier, cup, or different region/country (for example: "Scottish Championship" is Scotland, not England; "AFC Champions League" is Asia, not UEFA; "အင်္ဂလန် ချန်ပီယံရှစ်" is England EFL Championship, not Premier League).
+For each team/club, return:
 - "burmese": the primary Burmese-script name commonly printed on Myanmar football odds sheets (ကြေးစာရွက်), e.g. "အတာလန္တာ", "ဘိုလော့ဂ်နာ", "အာဆင်နယ်". Must be written in Myanmar script, not romanized.
-- "name": the clean standard English club name, e.g. "Atalanta", "Bologna", "Arsenal".
+- "name": the clean standard English team name, e.g. "Atalanta", "Bologna", "Arsenal".
 - "aliases": an array of common alternate spellings and nicknames in BOTH English and Burmese used on betting sites and printed sheets — include official full/short English names (e.g. "Atalanta BC", "Bologna FC", "Man Utd") AND alternate Burmese spellings or abbreviations (e.g. "အေတီစီ", "အတာလန္တာဘီစီ", "ဘိုလော့ညာ", "မန်ယူ"). Do not repeat the exact "name" or "burmese" value inside "aliases".
-Include the full competition roster, not just famous clubs. Do not invent clubs or include coaches, national teams, or historical clubs that are not in the requested season. If the season is ambiguous, use the latest completed or currently active season you know and return your best-known roster for human review.
+Include the full competition roster, not just famous teams. Do not invent clubs or include coaches or historical teams that are not in the requested season. If the season is ambiguous, use the latest completed or currently active season you know and return your best-known roster for human review.
 Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ","name":"Atalanta","aliases":["Atalanta BC","အေတီစီ","အတာလန္တာဘီစီ"]},{"burmese":"ဘိုလော့ဂ်နာ","name":"Bologna","aliases":["Bologna FC","ဘိုလော့ညာ"]}]}. The user will review and edit every row before saving.`;
 
       let raw = "";
@@ -1861,7 +1884,7 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
             { role: "user", content: prompt },
           ],
           "low",
-          { timeoutMs: 25_000, totalBudgetMs: 48_000, maxTokens: 6144 }
+          { timeoutMs: 25_000, totalBudgetMs: 48_000, maxTokens: 8192 }
         );
       } else {
         const geminiKeys = resolveGeminiKeys(customApiKey);
@@ -1875,7 +1898,7 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
             config: {
               responseMimeType: "application/json",
               responseSchema: teamListResponseSchema,
-              maxOutputTokens: 8192,
+              maxOutputTokens: 12288,
               systemInstruction: "You compile football club rosters and Burmese spellings. Return structured JSON only; the human will verify every suggestion.",
             },
           },
@@ -1912,15 +1935,38 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
       } catch {
         return res.status(502).json({ error: "AI မှ စာရင်းကို ဖတ်ရှုနိုင်သော ပုံစံဖြင့် မရရှိပါ။ ထပ်မံကြိုးစားပါ။" });
       }
-      const rawTeams = Array.isArray(parsed)
-        ? parsed
-        : Array.isArray(parsed?.teams)
-        ? parsed.teams
-        : Array.isArray(parsed?.clubs)
-        ? parsed.clubs
-        : null;
-      if (!Array.isArray(rawTeams) || rawTeams.length < 1 || rawTeams.length > 200) {
-        return res.status(502).json({ error: "AI စာရင်းတွင် အသင်းအရေအတွက် မမှန်ပါ။" });
+      const extractTeamArray = (value: any): any[] | null => {
+        if (Array.isArray(value)) return value;
+        if (!value || typeof value !== "object") return null;
+        for (const key of ["teams", "clubs", "roster", "data", "results"]) {
+          if (Array.isArray(value[key])) return value[key];
+        }
+        // Fallback: pick the first array whose entries look like team objects.
+        for (const entry of Object.values(value)) {
+          if (
+            Array.isArray(entry) &&
+            entry.some(
+              (item) =>
+                item &&
+                typeof item === "object" &&
+                (item.name || item.english || item.club || item.burmese || item.myanmar || item.mm)
+            )
+          ) {
+            return entry;
+          }
+        }
+        return null;
+      };
+      const rawTeams = extractTeamArray(parsed);
+      if (!Array.isArray(rawTeams) || rawTeams.length === 0) {
+        const keys = parsed && typeof parsed === "object" ? Object.keys(parsed).slice(0, 8).join(", ") : typeof parsed;
+        console.warn(`[team-names] unexpected response shape for "${leagueName}": keys=[${keys}]`);
+        return res.status(502).json({
+          error: `AI မှ "${leagueName}" အတွက် အသင်းစာရင်း မပြန်ပေးနိုင်ပါ။ နိုင်ငံနှင့် လိဂ်အမည်ကို English ဖြင့်ပါ တိတိကျကျ ထည့်ပြီး ထပ်စမ်းကြည့်ပါ။`,
+        });
+      }
+      if (rawTeams.length > 200) {
+        return res.status(502).json({ error: "AI စာရင်းတွင် အသင်းအရေအတွက် အလွန်များနေပါသည်။ ထပ်မံကြိုးစားပါ။" });
       }
       const englishKeys = new Set<string>();
       const teams: Array<{ name: string; burmese: string; aliases: string[] }> = [];
@@ -1953,7 +1999,7 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
       if (!teams.length) {
         return res.status(502).json({ error: "AI မှ မှန်ကန်သော အသင်းစာရင်း မရရှိပါ။ လိဂ်အမည်ကို ထပ်မံစစ်ဆေးပြီး ကြိုးစားပါ။" });
       }
-      return res.json({ league: leagueHint || leagueName, season: seasonName, teams });
+      return res.json({ league: leagueName, season: seasonName, teams });
     } catch (err: any) {
       console.error("Team-list generation error:", err);
       try {
@@ -2342,11 +2388,18 @@ Return JSON only with this shape: {"teams":[{"burmese":"အတာလန္တာ
       }
 
       const models = (Array.isArray(data?.data) ? data.data : [])
-        .map((m: any) => ({
-          id: String(m?.id || ""),
-          name: String(m?.name || m?.id || ""),
-          vision: Array.isArray(m?.architecture?.input_modalities) && m.architecture.input_modalities.includes("image"),
-        }))
+        .map((m: any) => {
+          const id = String(m?.id || "");
+          const hasModalities = Array.isArray(m?.architecture?.input_modalities);
+          const vision = hasModalities
+            ? m.architecture.input_modalities.includes("image")
+            : modelAcceptsImages(id);
+          return {
+            id,
+            name: String(m?.name || id),
+            vision,
+          };
+        })
         .filter((m: { id: string }) => m.id)
         .sort((a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id));
 

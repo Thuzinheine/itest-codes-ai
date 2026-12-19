@@ -74,7 +74,7 @@ function extractOutermostJsonSlice(text: string): string | null {
 }
 
 function recoverTruncatedJson(text: string): any | null {
-  const keyMatch = text.match(/"(scannedMatches|teams|names|pairs)"\s*:\s*\[/);
+  const keyMatch = text.match(/"(scannedMatches|teams|clubs|roster|names|pairs)"\s*:\s*\[/);
   const arrayStart = keyMatch ? (keyMatch.index ?? 0) + keyMatch[0].length - 1 : text.indexOf("[");
   if (arrayStart === -1) return null;
 
