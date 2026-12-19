@@ -66,9 +66,11 @@ function shiftDate(isoDate: string, days: number): string {
  * opposite way on each side and that reads badly inline.
  */
 function edgeFade(isLight: boolean, side: "left" | "right"): string {
+  // The fade has to match whatever sits behind the strip — the page shell, not
+  // the white card — or it shows as a pale block where it should be invisible.
   return side === "left"
-    ? `bg-gradient-to-r ${isLight ? "from-white via-white/85" : "from-slate-950 via-slate-950/85"} to-transparent`
-    : `bg-gradient-to-l ${isLight ? "from-white via-white/85" : "from-slate-950 via-slate-950/85"} to-transparent`;
+    ? `bg-gradient-to-r ${isLight ? "from-slate-50 via-slate-50/85" : "from-slate-950 via-slate-950/85"} to-transparent`
+    : `bg-gradient-to-l ${isLight ? "from-slate-50 via-slate-50/85" : "from-slate-950 via-slate-950/85"} to-transparent`;
 }
 
 /** "today" / "yesterday" / a weekday, in the user's language. */function describeDate(isoDate: string, language: "mm" | "en"): string {
@@ -85,19 +87,25 @@ function edgeFade(isLight: boolean, side: "left" | "right"): string {
   });
 }
 
-/** 24h local time for the fixture, or "" when the feed had no kick-off. */
-function kickoffTime(iso: string | null, language: "mm" | "en"): string {
+/**
+ * Local kick-off as a 12-hour clock with an AM/PM marker, e.g. "7:00 PM".
+ *
+ * Built from parts rather than via toLocaleTimeString because the Myanmar
+ * locale spells the markers out ("နံနက်" / "ညနေ"), which is both longer than
+ * the centre column and mixed-script next to Latin digits. AM/PM stays a
+ * constant two characters in both languages, so the column keeps one width and
+ * the time never wraps.
+ *
+ * No leading zero on the hour: "7:00 PM" is narrower than "07:00 PM", and the
+ * width saved goes to the team names on either side.
+ */
+function kickoffTime(iso: string | null): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  // A 24-hour clock on purpose: this sits in a ~52px centre column, and "07:00 PM"
-  // wraps to two lines there. 24h keeps every kick-off on one line in both
-  // languages, which is what lets the column width stay fixed.
-  return date.toLocaleTimeString(language === "mm" ? "my-MM" : "en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
+  const hours = date.getHours();
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  return `${hours % 12 || 12}:${minutes} ${hours < 12 ? "AM" : "PM"}`;
 }
 
 export function LiveScores({ isLight, language }: LiveScoresProps) {
@@ -335,10 +343,38 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   const card = isLight ? "bg-white border-slate-200" : "bg-slate-900 border-slate-800";
   const muted = isLight ? "text-slate-500" : "text-slate-400";
   const strong = isLight ? "text-slate-900" : "text-white";
+  /**
+   * Green on white is 2.3:1 at emerald-500 — legible on the dark shell, washed
+   * out on paper. Light mode steps down to 600/700 so live scores and the
+   * "N live" pill keep contrast without changing hue. Same reason the live dot
+   * stays 500: it is a shape, not text, and needs to look identical in both
+   * themes.
+   */
+  const liveText = isLight ? "text-emerald-700" : "text-emerald-400";
+  const liveScore = isLight ? "text-emerald-700" : "text-emerald-500";
+  const liveDot = isLight ? "bg-emerald-600" : "bg-emerald-500";
   const chipIdle = isLight
     ? "bg-slate-100 text-slate-600 hover:bg-slate-200"
     : "bg-slate-800/70 text-slate-300 hover:bg-slate-700";
-  const chipActive = "bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/25";
+  /**
+   * Active chips are white on green in both themes. The old value was
+   * emerald-500 with slate-950 text, which worked on the dark shell and turned
+   * into a dark button with a bright halo on paper. emerald-600 with white text
+   * is the same green the rest of the app uses in light mode (3.8:1, and the
+   * label is 14px bold, so it clears AA for large text).
+   */
+  const chipActive = isLight
+    ? "bg-emerald-600 text-white shadow-sm shadow-emerald-900/20 hover:bg-emerald-700"
+    : "bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/25";
+  /**
+   * Row separators. This used to be `divide-slate-200 dark:divide-slate-800`,
+   * and the dark: variant follows the OS colour scheme, not the app theme —
+   * so a reader on a dark-mode phone who picked the light theme got the
+   * dark-mode black rules across a white card. That is the "thick black"
+   * divider. It is now chosen from isLight only, and softened to /50 because
+   * a rule between two hashes of text does not need to be visible.
+   */
+  const rowDivider = isLight ? "divide-slate-200/60" : "divide-slate-800/60";
 
   /**
    * The tag that replaces the clock for a match that is not simply scheduled.
@@ -350,10 +386,10 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   const clockTag = (match: LiveMatch) => {
     if (match.status === "live") {
       return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-bold tabular-nums text-emerald-500">
+        <span className={`inline-flex items-center gap-1 text-[11px] font-bold tabular-nums ${liveText}`}>
           <span className="relative flex h-1.5 w-1.5">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-70" />
-            <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-70 ${liveDot}`} />
+            <span className={`relative inline-flex h-1.5 w-1.5 rounded-full ${liveDot}`} />
           </span>
           {match.statusLabel || copy.live}
         </span>
@@ -378,9 +414,12 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
       match.away.score !== null;
 
     if (!hasScore) {
+      // "12:00 AM" is the widest kick-off and measures 54px at 11px, so the
+      // centre column below is sized to hold it (w-14 = 56px). Anything
+      // narrower and the longest time would push into the team names.
       return (
-        <span className={`text-xs font-medium tabular-nums ${muted}`}>
-          {kickoffTime(match.kickoff, language)}
+        <span className={`whitespace-nowrap text-[11px] font-medium tabular-nums ${muted}`}>
+          {kickoffTime(match.kickoff)}
         </span>
       );
     }
@@ -388,8 +427,8 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
     return (
       <>
         <span
-          className={`text-sm font-semibold leading-none tabular-nums ${
-            match.status === "live" ? "text-emerald-500" : strong
+          className={`whitespace-nowrap text-sm font-semibold leading-none tabular-nums ${
+            match.status === "live" ? liveScore : strong
           }`}
         >
           {match.home.score} - {match.away.score}
@@ -420,7 +459,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           {match.home.name}
         </span>
       </div>
-      <div className="flex w-11 shrink-0 flex-col items-center justify-center md:w-16">
+      <div className={`flex w-14 shrink-0 flex-col items-center justify-center gap-1 md:w-20`}>
         {centreColumn(match)}
       </div>
       <div className={`flex min-w-0 items-center justify-end gap-1.5 ${homeWon ? "opacity-55" : ""}`}>
@@ -479,10 +518,12 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 className={`flex items-center gap-2 font-bold text-lg md:text-base ${strong}`}>
-            <Radio className="h-5 w-5 text-emerald-500" />
+            <Radio className={`h-5 w-5 ${liveText}`} />
             {copy.title}
             {liveCount > 0 && (
-              <span className={`rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-bold ${isLight ? "text-emerald-700" : "text-emerald-400"}`}>
+              <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                isLight ? "bg-emerald-50 text-emerald-700" : "bg-emerald-500/15 text-emerald-400"
+              }`}>
                 {liveCount} {copy.live}
               </span>
             )}
@@ -714,7 +755,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           <button
             type="button"
             onClick={() => void load(date)}
-            className="inline-flex h-11 items-center gap-2 rounded-btn bg-emerald-500 px-btn-x text-sm font-bold text-slate-950"
+            className="inline-flex h-11 items-center gap-2 rounded-btn bg-emerald-600 px-btn-x text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700"
           >
             <RefreshCw className="h-4 w-4" />
             {copy.retry}
@@ -780,7 +821,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
                    centre column, away name and crest on the right. It fills the
                    width of the card instead of leaving the middle hollow, and
                    the centre column never moves because its width is fixed. */
-                <ul className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
+                <ul className={`divide-y ${rowDivider}`}>
                   {leagueMatches.map((match) => {
                     const homeWon =
                       match.status === "finished" &&
