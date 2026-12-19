@@ -149,6 +149,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
   const requestId = useRef(0);
   const chipStripRef = useRef<HTMLDivElement | null>(null);
+  const dateInputRef = useRef<HTMLInputElement | null>(null);
   /** Which edges still hide chips, so the arrow buttons only appear when useful. */
   const [edges, setEdges] = useState({ left: false, right: false });
 
@@ -171,11 +172,14 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
       noMatches: language === "mm" ? "ဤရက်တွင် ပွဲမရှိပါ။" : "No fixtures on this day.",
       noFilterMatch:
         language === "mm" ? "ရှာဖွေမှုနှင့် ကိုက်ညီသော ပွဲ မရှိပါ။" : "No fixtures match your filter.",
+      clearFilters: language === "mm" ? "အားလုံးပြန်ပြမည်" : "Show all fixtures",
       live: language === "mm" ? "ကစားနေဆဲ" : "Live",
+      liveShort: language === "mm" ? "Live" : "Live",
       finished: language === "mm" ? "ပြီးဆုံး" : "Finished",
       scheduled: language === "mm" ? "မစသေးပါ" : "Upcoming",
       other: language === "mm" ? "အခြား" : "Other",
       updating: language === "mm" ? "ဆွဲယူနေသည်…" : "Updating…",
+      updatedJustNow: language === "mm" ? "ယခုလေးတင်" : "just now",
       updatedAgo: language === "mm" ? "မိနစ်" : "min ago",
       staleNote:
         language === "mm"
@@ -349,10 +353,24 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
     });
     return leagueChips
       .filter((league) => byLeague.has(league.id))
-      .map((league) => ({ league, matches: byLeague.get(league.id)! }));
+      .map((league) => {
+        const list = byLeague.get(league.id)!;
+        return {
+          league,
+          matches: list,
+          liveCount: list.filter((m) => m.status === "live").length,
+        };
+      });
   }, [visible, leagueChips]);
 
   const liveCount = matches.filter((match) => match.status === "live").length;
+  const hasActiveFilters = Boolean(query.trim()) || liveOnly || leagueId !== null;
+  const isPresetDate = [-1, 0, 1].some((offset) => date === shiftDate(today, offset));
+  const clearFilters = () => {
+    setQuery("");
+    setLiveOnly(false);
+    setLeagueId(null);
+  };
   const canScrollLeft = edges.left;
   const canScrollRight = edges.right;
 
@@ -465,37 +483,91 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   };
 
   /**
-   * One match, as a single row with the two clubs on either side of the score.
+   * One match row.
    *
-   * This is the shape every football scores list converges on, and it is the
-   * answer to the dead space the old stacked layout left: with the home name
-   * running rightwards from the crest and the away name running leftwards into
-   * the score, the middle of the row is occupied instead of hollow. Both names
-   * truncate, so a long one loses characters rather than pushing the score off
-   * centre.
+   * On small screens (below `sm`, e.g. iPhone 13), stacking Home above Away
+   * with each club's score right-aligned nearly doubles the width available
+   * for long team names (like Premier League clubs) instead of squeezing both
+   * names around a centre score column. On `sm` and wider, the classic
+   * 3-column horizontal layout stays as-is.
    */
-  const matchRow = (match: LiveMatch, homeWon: boolean, awayWon: boolean) => (
-    <li
-      key={match.id}
-      className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 px-3 py-2.5 md:gap-2 md:px-4"
-    >
-      <div className={`flex min-w-0 items-center gap-1.5 ${awayWon ? "opacity-55" : ""}`}>
-        {crest(match.home, awayWon)}
-        <span className={`min-w-0 truncate text-[13px] font-medium leading-tight md:text-sm ${strong}`}>
-          {match.home.name}
-        </span>
-      </div>
-      <div className={`flex w-14 shrink-0 flex-col items-center justify-center gap-1 md:w-20`}>
-        {centreColumn(match)}
-      </div>
-      <div className={`flex min-w-0 items-center justify-end gap-1.5 ${homeWon ? "opacity-55" : ""}`}>
-        <span className={`min-w-0 truncate text-right text-[13px] font-medium leading-tight md:text-sm ${strong}`}>
-          {match.away.name}
-        </span>
-        {crest(match.away, homeWon)}
-      </div>
-    </li>
-  );
+  const matchRow = (match: LiveMatch, homeWon: boolean, awayWon: boolean) => {
+    const hasScore =
+      (match.status === "live" || match.status === "finished") &&
+      match.home.score !== null &&
+      match.away.score !== null;
+
+    const statusDivider = isLight ? "border-slate-200/70" : "border-slate-800/70";
+    const mobileScoreClass = match.status === "live" ? liveScore : strong;
+
+    return (
+      <li key={match.id}>
+        {/* Mobile stacked layout (< sm) */}
+        <div className="flex items-center gap-3 px-3 py-2.5 sm:hidden">
+          <div
+            className={`flex w-[3.75rem] shrink-0 flex-col items-center justify-center border-r pr-2.5 text-center leading-tight ${statusDivider}`}
+          >
+            {hasScore ? (
+              clockTag(match)
+            ) : (
+              <span className={`whitespace-nowrap text-[11px] font-medium tabular-nums ${muted}`}>
+                {kickoffTime(match.kickoff)}
+              </span>
+            )}
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className={`flex min-w-0 items-center gap-2 ${awayWon ? "opacity-55" : ""}`}>
+              {crest(match.home, awayWon, true)}
+              <span className={`min-w-0 flex-1 truncate text-[13px] font-medium leading-tight ${strong}`}>
+                {match.home.name}
+              </span>
+              {hasScore && (
+                <span className={`w-5 shrink-0 text-right text-sm font-bold leading-none tabular-nums ${mobileScoreClass}`}>
+                  {match.home.score}
+                </span>
+              )}
+            </div>
+
+            <div className={`flex min-w-0 items-center gap-2 ${homeWon ? "opacity-55" : ""}`}>
+              {crest(match.away, homeWon, true)}
+              <span className={`min-w-0 flex-1 truncate text-[13px] font-medium leading-tight ${strong}`}>
+                {match.away.name}
+              </span>
+              {hasScore && (
+                <span className={`w-5 shrink-0 text-right text-sm font-bold leading-none tabular-nums ${mobileScoreClass}`}>
+                  {match.away.score}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Tablet & desktop horizontal 3-column layout (>= sm) */}
+        <div
+          className={`hidden grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 px-3 py-2.5 transition-colors duration-150 sm:grid md:gap-2 md:px-4 ${
+            isLight ? "hover:bg-slate-50/90" : "hover:bg-slate-800/35"
+          }`}
+        >
+          <div className={`flex min-w-0 items-center gap-1.5 ${awayWon ? "opacity-55" : ""}`}>
+            {crest(match.home, awayWon)}
+            <span className={`min-w-0 truncate text-[13px] font-medium leading-tight md:text-sm ${strong}`}>
+              {match.home.name}
+            </span>
+          </div>
+          <div className="flex w-16 shrink-0 flex-col items-center justify-center gap-1 md:w-20">
+            {centreColumn(match)}
+          </div>
+          <div className={`flex min-w-0 items-center justify-end gap-1.5 ${homeWon ? "opacity-55" : ""}`}>
+            <span className={`min-w-0 truncate text-right text-[13px] font-medium leading-tight md:text-sm ${strong}`}>
+              {match.away.name}
+            </span>
+            {crest(match.away, homeWon)}
+          </div>
+        </div>
+      </li>
+    );
+  };
 
   /**
    * Club crest, with the initials badge as the fallback.
@@ -504,7 +576,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
    * every club, so the image is allowed to fail and `failed` swaps in an
    * initials badge that keeps the two rows aligned.
    */
-  const crest = (team: LiveMatch["home"], dimmed: boolean) => {
+  const crest = (team: LiveMatch["home"], dimmed: boolean, compact = false) => {
     const initials = team.short.slice(0, 3);
     // The feed's own club colour is used raw, and plenty of clubs are yellow
     // or white — white initials on those vanish (1.2:1 was measured on the
@@ -512,28 +584,30 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
     // luminance instead of assuming white.
     const bg = team.color || (isLight ? "#e2e8f0" : "#1e293b");
     const initialInk = readableOn(bg);
+    const boxSize = compact ? "h-5 w-5" : "h-6 w-6 md:h-7 md:w-7";
+    const textSize = compact ? "text-[8px]" : "text-[9px] md:text-[10px]";
     return (
       <span
-        className={`relative flex h-6 w-6 shrink-0 items-center justify-center md:h-7 md:w-7 ${dimmed ? "opacity-55" : ""}`}
+        className={`relative flex shrink-0 items-center justify-center ${boxSize} ${!compact && dimmed ? "opacity-55" : ""}`}
         aria-hidden="true"
       >
         {team.logo && !failedLogos.has(team.logo) ? (
           <img
             src={`${LIVE_TEAM_LOGO_BASE}/${team.logo}`}
             alt=""
-            width={24}
-            height={24}
+            width={compact ? 20 : 24}
+            height={compact ? 20 : 24}
             decoding="async"
             // Verbatim from the feed, so it is already a path this origin trusts.
             // Sent with no referer: the CDN serves it either way, and there is no
             // reason to tell a third party which page the visitor is reading.
             referrerPolicy="no-referrer"
             onError={() => setFailedLogos((prev) => new Set(prev).add(team.logo!))}
-            className="h-6 w-6 object-contain md:h-7 md:w-7"
+            className={`object-contain ${boxSize}`}
           />
         ) : (
           <span
-            className="flex h-6 w-6 items-center justify-center rounded-full text-[9px] font-bold leading-none md:h-7 md:w-7 md:text-[10px]"
+            className={`flex items-center justify-center rounded-full font-bold leading-none ${boxSize} ${textSize}`}
             style={{ backgroundColor: bg, color: initialInk }}
           >
             {initials}
@@ -544,29 +618,27 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   };
 
   return (
-    <div className="space-y-6 animate-fadeIn">
-      {/* Heading + refresh */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className={`flex items-center gap-2 font-bold text-lg md:text-base ${strong}`}>
-            <Radio className={`h-5 w-5 ${liveText}`} />
+    <div className="space-y-3.5 sm:space-y-4 animate-fadeIn">
+      {/* Compact heading + refresh */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0 flex items-center gap-2">
+          <Radio className={`h-5 w-5 shrink-0 ${liveText}`} />
+          <h2 className={`truncate font-bold text-lg md:text-base ${strong}`}>
             {copy.title}
-            {liveCount > 0 && (
-              <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${
-                isLight ? "bg-emerald-50 text-good" : "bg-emerald-500/15 text-good"
-              }`}>
-                {liveCount} {copy.live}
-              </span>
-            )}
           </h2>
-          <p className={`text-sm ${muted}`}>{copy.subtitle}</p>
+          {liveCount > 0 && (
+            <span className={`shrink-0 text-xs font-bold tabular-nums ${liveText}`}>
+              <span aria-hidden="true" className={`mr-1.5 ${muted}`}>·</span>
+              {liveCount} {copy.live}
+            </span>
+          )}
         </div>
         <button
           type="button"
           onClick={() => void load(date)}
           disabled={loading}
           aria-label={copy.refresh}
-          className={`inline-flex h-11 items-center gap-2 rounded-btn border px-btn-x text-sm font-semibold transition disabled:opacity-60 ${
+          className={`inline-flex h-10 shrink-0 items-center gap-2 rounded-btn border px-3 sm:px-btn-x text-sm font-semibold transition-colors duration-150 disabled:opacity-60 ${
             isLight
               ? "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
               : "border-slate-800 bg-slate-900 text-slate-200 hover:bg-slate-800"
@@ -581,72 +653,99 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
         </button>
       </div>
 
-      {/* Day stepper: yesterday / today / tomorrow, then a date field for the rest */}
-      <div className={`flex flex-wrap items-center gap-2 rounded-2xl border p-2 ${card}`}>
+      {/* Single-row day stepper with icon calendar picker */}
+      <div className={`flex items-center gap-1 sm:gap-1.5 rounded-2xl border p-1.5 ${card}`}>
         <button
           type="button"
           onClick={() => setDate((d) => shiftDate(d, -1))}
           aria-label={language === "mm" ? "ယမန်နေ့" : "Previous day"}
-          className={`inline-flex h-11 w-11 items-center justify-center rounded-xl transition ${chipIdle}`}
+          className={`inline-flex h-10 w-9 sm:w-10 shrink-0 items-center justify-center rounded-xl transition-colors duration-150 ${chipIdle}`}
         >
-          <ChevronLeft className="h-5 w-5" />
+          <ChevronLeft className="h-4.5 w-4.5" />
         </button>
-        {[-1, 0, 1].map((offset) => {
-          const target = shiftDate(today, offset);
-          const active = date === target;
-          return (
-            <button
-              key={target}
-              type="button"
-              onClick={() => setDate(target)}
-              className={`h-11 rounded-xl px-3 text-sm font-bold transition ${
-                active ? chipActive : chipIdle
-              }`}
+
+        <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-1.5">
+          {[-1, 0, 1].map((offset) => {
+            const target = shiftDate(today, offset);
+            const active = date === target;
+            return (
+              <button
+                key={target}
+                type="button"
+                onClick={() => setDate(target)}
+                className={`h-10 flex-1 sm:flex-none whitespace-nowrap rounded-xl px-2 sm:px-3.5 text-xs sm:text-sm font-bold transition-colors duration-150 ${
+                  active ? chipActive : chipIdle
+                }`}
+              >
+                {describeDate(target, language)}
+              </button>
+            );
+          })}
+          {!isPresetDate && (
+            <span
+              className={`hidden sm:inline-flex h-10 items-center whitespace-nowrap rounded-xl px-3 text-sm font-bold ${chipActive}`}
             >
-              {describeDate(target, language)}
-            </button>
-          );
-        })}
+              {describeDate(date, language)}
+            </span>
+          )}
+        </div>
+
         <button
           type="button"
           onClick={() => setDate((d) => shiftDate(d, 1))}
           aria-label={language === "mm" ? "နောက်နေ့" : "Next day"}
-          className={`inline-flex h-11 w-11 items-center justify-center rounded-xl transition ${chipIdle}`}
+          className={`inline-flex h-10 w-9 sm:w-10 shrink-0 items-center justify-center rounded-xl transition-colors duration-150 ${chipIdle}`}
         >
-          <ChevronRight className="h-5 w-5" />
+          <ChevronRight className="h-4.5 w-4.5" />
         </button>
-        <label
-          className={`ml-auto inline-flex h-11 min-w-[10rem] flex-1 items-center gap-2 rounded-xl px-3 text-sm sm:flex-none ${chipIdle}`}
+
+        <button
+          type="button"
+          onClick={() => {
+            const el = dateInputRef.current;
+            if (!el) return;
+            if (typeof el.showPicker === "function") {
+              try {
+                el.showPicker();
+                return;
+              } catch {}
+            }
+            el.focus();
+            el.click();
+          }}
+          aria-label={language === "mm" ? "ရက်စွဲ ရွေးရန်" : "Pick a date"}
+          title={describeDate(date, language)}
+          className={`relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors duration-150 ${
+            !isPresetDate ? chipActive : chipIdle
+          }`}
         >
-          <CalendarDays className="h-4 w-4" />
+          <CalendarDays className="h-4.5 w-4.5" />
           <input
+            ref={dateInputRef}
             type="date"
             value={date}
             onChange={(event) => event.target.value && setDate(event.target.value)}
-            className="h-full bg-transparent text-sm font-semibold outline-none"
-            style={{ color: "inherit", fontSize: "16px" }}
-            aria-label={language === "mm" ? "ရက်စွဲ ရွေးရန်" : "Pick a date"}
+            tabIndex={-1}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 h-full w-full opacity-0"
           />
-        </label>
+        </button>
       </div>
 
-      {/* Search + live-only filter.
-          On a phone the field spans the full width and is taller than the
-          44px minimum: at 44px it read as cramped next to a full-width date
-          row, and this is the control people actually reach for. */}
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+      {/* Search + live-only toggle side-by-side on both mobile and desktop */}
+      <div className="flex items-center gap-2">
         <label
-          className={`flex min-h-12 min-w-0 flex-1 items-center gap-2.5 rounded-xl border px-3.5 transition focus-within:border-emerald-500/60 focus-within:ring-2 focus-within:ring-emerald-500/20 ${
+          className={`flex h-11 min-w-0 flex-1 items-center gap-2 rounded-xl border px-3 transition-colors duration-150 focus-within:border-emerald-500/60 focus-within:ring-2 focus-within:ring-emerald-500/20 ${
             isLight ? "border-slate-200 bg-white" : "border-slate-800 bg-slate-900"
           }`}
         >
-          <Search className={`h-4.5 w-4.5 shrink-0 ${muted}`} strokeWidth={2.2} />
+          <Search className={`h-4 w-4 shrink-0 ${muted}`} strokeWidth={2.2} />
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={copy.searchPlaceholder}
             inputMode="search"
-            className={`h-12 w-full min-w-0 bg-transparent text-base outline-none placeholder:opacity-60 ${strong}`}
+            className={`h-full w-full min-w-0 bg-transparent text-sm outline-none placeholder:opacity-60 ${strong}`}
             style={{ fontSize: "16px" }}
           />
           {query && (
@@ -654,9 +753,9 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
               type="button"
               onClick={() => setQuery("")}
               aria-label={language === "mm" ? "ရှာဖွေမှု ရှင်းရန်" : "Clear search"}
-              className={`-mr-1 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${chipIdle}`}
+              className={`-mr-1.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${chipIdle}`}
             >
-              <X className="h-4 w-4" />
+              <X className="h-3.5 w-3.5" />
             </button>
           )}
         </label>
@@ -664,12 +763,13 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           type="button"
           onClick={() => setLiveOnly((value) => !value)}
           aria-pressed={liveOnly}
-          className={`inline-flex min-h-12 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition ${
+          className={`inline-flex h-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 sm:px-4 text-xs sm:text-sm font-bold transition-colors duration-150 ${
             liveOnly ? chipActive : chipIdle
           }`}
         >
-          <Radio className="h-4 w-4" />
-          {copy.liveOnly}
+          <Radio className="h-4 w-4 shrink-0" />
+          <span className="hidden min-[390px]:inline">{copy.liveOnly}</span>
+          <span className="min-[390px]:hidden">{copy.liveShort}</span>
         </button>
       </div>
 
@@ -775,9 +875,56 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
 
       {/* Body */}
       {loading && !current ? (
-        <div className={`flex flex-col items-center gap-3 rounded-2xl border px-4 py-16 ${card}`}>
-          <Loader2 className="h-6 w-6 animate-spin text-good" />
-          <span className={`text-sm ${muted}`}>{copy.updating}</span>
+        <div className="space-y-4" aria-busy="true" aria-label={copy.updating}>
+          {[0, 1].map((group) => (
+            <div key={group} className={`overflow-hidden rounded-2xl border ${card}`}>
+              <div
+                className={`flex items-center justify-between px-4 py-3 ${
+                  isLight ? "bg-slate-50" : "bg-slate-950/40"
+                }`}
+              >
+                <div className={`h-4 w-36 rounded-md animate-pulse ${isLight ? "bg-slate-200" : "bg-slate-800"}`} />
+                <div className={`h-3 w-8 rounded-md animate-pulse ${isLight ? "bg-slate-200" : "bg-slate-800"}`} />
+              </div>
+              <div className={`divide-y ${rowDivider}`}>
+                {[0, 1, 2].map((row) => {
+                  const bone = isLight ? "bg-slate-200/80" : "bg-slate-800/80";
+                  return (
+                    <div key={row}>
+                      <div className="flex items-center gap-3 px-3 py-2.5 sm:hidden">
+                        <div className={`flex w-[3.75rem] shrink-0 justify-center border-r pr-2.5 ${isLight ? "border-slate-200/70" : "border-slate-800/70"}`}>
+                          <div className={`h-3 w-10 rounded animate-pulse ${bone}`} />
+                        </div>
+                        <div className="flex-1 space-y-2">
+                          <div className="flex items-center gap-2">
+                            <div className={`h-5 w-5 rounded-full animate-pulse ${bone}`} />
+                            <div className={`h-3.5 flex-1 max-w-[10rem] rounded animate-pulse ${bone}`} />
+                            <div className={`h-3.5 w-4 rounded animate-pulse ml-auto ${bone}`} />
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <div className={`h-5 w-5 rounded-full animate-pulse ${bone}`} />
+                            <div className={`h-3.5 flex-1 max-w-[8.5rem] rounded animate-pulse ${bone}`} />
+                            <div className={`h-3.5 w-4 rounded animate-pulse ml-auto ${bone}`} />
+                          </div>
+                        </div>
+                      </div>
+                      <div className="hidden grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 px-4 py-3 sm:grid">
+                        <div className="flex items-center gap-2">
+                          <div className={`h-6 w-6 rounded-full animate-pulse ${bone}`} />
+                          <div className={`h-3.5 w-32 rounded animate-pulse ${bone}`} />
+                        </div>
+                        <div className={`h-4 w-14 rounded animate-pulse ${bone}`} />
+                        <div className="flex items-center justify-end gap-2">
+                          <div className={`h-3.5 w-28 rounded animate-pulse ${bone}`} />
+                          <div className={`h-6 w-6 rounded-full animate-pulse ${bone}`} />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </div>
       ) : error && !current ? (
         <div className={`rounded-2xl border px-4 py-14 text-center ${card}`}>
@@ -793,19 +940,25 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           </button>
         </div>
       ) : sections.length === 0 ? (
-        <div className={`rounded-2xl border px-4 py-14 text-center ${card}`}>
-          <Trophy className={`mx-auto mb-3 h-7 w-7 ${muted}`} />
+        <div className={`rounded-2xl border px-4 py-14 text-center space-y-4 ${card}`}>
+          <Trophy className={`mx-auto h-7 w-7 ${muted}`} />
           <p className={`text-sm ${muted}`}>{matches.length === 0 ? copy.noMatches : copy.noFilterMatch}</p>
+          {matches.length > 0 && hasActiveFilters && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="inline-flex h-10 items-center gap-2 rounded-btn bg-fill px-btn-x text-sm font-bold text-on-fill shadow-sm transition hover:opacity-90"
+            >
+              {copy.clearFilters}
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-4">
-          {sections.map(({ league, matches: leagueMatches }) => {
+          {sections.map(({ league, matches: leagueMatches, liveCount: liveInLeague }) => {
             const folded = collapsed.has(league.id);
             return (
             <section key={league.id} className={`overflow-hidden rounded-2xl border ${card}`}>
-              {/* The whole header is the toggle, the way FotMob folds a league:
-                  16px / weight 500 rather than a bold title, so it reads as a
-                  label above the rows instead of competing with them. */}
               <button
                 type="button"
                 onClick={() =>
@@ -818,19 +971,19 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
                 }
                 aria-expanded={!folded}
                 aria-label={`${folded ? copy.expand : copy.collapse}: ${league.name}`}
-                className={`flex w-full items-center gap-2.5 px-4 py-3 text-left transition ${
+                className={`flex w-full items-center gap-2.5 px-3.5 sm:px-4 py-2.5 sm:py-3 text-left transition-colors duration-150 ${
                   isLight ? "bg-slate-50 hover:bg-slate-100" : "bg-slate-950/40 hover:bg-slate-900/60"
                 }`}
               >
-                {league.hasLive && (
-                  <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-good opacity-60" />
-                    <span className="relative inline-flex h-2 w-2 rounded-full bg-good" />
-                  </span>
-                )}
                 <span className={`min-w-0 flex-1 truncate text-[15px] font-bold ${strong}`}>
                   {league.name}
                 </span>
+                {liveInLeague > 0 && (
+                  <span className={`shrink-0 inline-flex items-center gap-1 text-xs font-bold tabular-nums ${liveText}`}>
+                    <span className="h-1.5 w-1.5 rounded-full bg-good" aria-hidden="true" />
+                    {copy.liveShort} {liveInLeague}
+                  </span>
+                )}
                 {league.country && (
                   <span
                     className={`hidden shrink-0 text-xs font-normal sm:inline ${muted}`}
@@ -847,11 +1000,6 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
                 />
               </button>
               {!folded && (
-                /* One row per match, the shape every live-scores list settles
-                   on: home crest and name on the left, the score in a fixed
-                   centre column, away name and crest on the right. It fills the
-                   width of the card instead of leaving the middle hollow, and
-                   the centre column never moves because its width is fixed. */
                 <ul className={`divide-y ${rowDivider}`}>
                   {leagueMatches.map((match) => {
                     const homeWon =
@@ -873,7 +1021,11 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           })}
           <p className={`text-center text-xs ${muted}`}>
             {visible.length} {copy.count} · {describeDate(date, language)}
-            {current ? ` · ${Math.max(0, Math.round((Date.now() - current.loadedAt) / 60000))} ${copy.updatedAgo}` : ""}
+            {current &&
+              (() => {
+                const mins = Math.max(0, Math.round((Date.now() - current.loadedAt) / 60000));
+                return ` · ${mins === 0 ? copy.updatedJustNow : `${mins} ${copy.updatedAgo}`}`;
+              })()}
           </p>
         </div>
       )}
