@@ -572,6 +572,20 @@ const TEAM_NAMES_CACHE_KEY = "odds_team_names_cache_v3";
 /** Remembers whether the Team Names page was last left in list or grid view. */
 const TEAM_VIEW_KEY = "odds_team_view_mode";
 const SETTINGS_KEY = "odds_app_settings";
+/**
+ * First-paint theme. Read once before React mounts so a saved light theme
+ * renders light immediately instead of painting one dark frame and swapping.
+ * `index.html` repeats this read inline to cover the gap before JS loads.
+ */
+function readInitialTheme(): "dark" | "light" {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed?.theme === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
 /** HMAC-signed, one-use unlock tokens for sheet writes (`apps-script` mode). */
 const TEAM_UNLOCK_KEY = "odds_team_sheet_unlock_v1";
 /** Remembers whether approved saves ask for the secret key or an unlock token. */
@@ -1163,7 +1177,7 @@ export default function App() {
   useEffect(() => {
     languageRef.current = language;
   }, [language]);
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [theme, setTheme] = useState<"dark" | "light">(readInitialTheme);
   // Scan speed preset: "fast" leads with the lite models, "balanced" is the
   // default mix, "accurate" spends thinking tokens on hard-to-read photos.
   const [scanMode, setScanMode] = useState<"fast" | "balanced" | "accurate">("balanced");

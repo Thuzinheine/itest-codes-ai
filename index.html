@@ -10,6 +10,24 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#0B1320" />
+    <!-- Apply the saved theme before the first paint. Mirrors readInitialTheme()
+         in App.tsx; without this the page paints the dark default, then React
+         swaps to a saved light theme after mount. -->
+    <script>
+      (function () {
+        var theme = "dark";
+        try {
+          var saved = JSON.parse(localStorage.getItem("odds_app_settings") || "null");
+          if (saved && saved.theme === "light") theme = "light";
+        } catch (e) {}
+        var shell = theme === "light" ? "#fbfbf9" : "#0b1320";
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme;
+        document.documentElement.style.setProperty("--app-bg", shell);
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", shell);
+      })();
+    </script>
     <meta name="color-scheme" content="dark light" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
