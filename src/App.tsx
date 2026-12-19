@@ -4122,7 +4122,7 @@ export default function App() {
 
   return (
     <div
-      className={`h-screen overflow-hidden flex flex-col md:flex-row font-sans text-base transition-colors duration-200 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:pt-0 md:pb-0 ${
+      className={`h-dvh overflow-hidden flex flex-col md:flex-row font-sans text-base transition-colors duration-200 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:pt-0 md:pb-0 ${
         isLight
           ? "bg-slate-50 text-slate-900"
           : "bg-slate-950 text-slate-100 selection:bg-fill selection:text-slate-950"
@@ -4160,10 +4160,10 @@ export default function App() {
             Phones hide it on downward scroll and bring it back on any upward
             swipe, so content gets the full small screen while reading. */}
         <header
-          className={`h-header px-shell md:px-shell-lg flex items-center justify-between gap-3 sticky top-0 z-20 shrink-0 backdrop-blur border-b transition-transform duration-200 ease-out md:translate-y-0 ${
+          className={`h-header px-shell md:px-shell-lg flex items-center justify-between gap-3 sticky top-0 z-20 shrink-0 border-b transition-transform duration-200 ease-out md:translate-y-0 ${
             headerHidden ? "-translate-y-full" : "translate-y-0"
           } ${
-            isLight ? "bg-white/90 border-slate-200" : "bg-slate-900/90 border-slate-800"
+            isLight ? "bg-white/95 border-slate-200" : "bg-slate-900/95 border-slate-800"
           }`}
         >
           <div className="flex items-center gap-2.5 min-w-0">

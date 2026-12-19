@@ -7,7 +7,7 @@
  * 60s, but only while the tab is visible — a backgrounded phone should not keep
  * a radio awake fetching scores nobody is looking at.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CalendarDays,
   ChevronDown,
@@ -134,7 +134,12 @@ function readableOn(hex: string): string {
   return luminance > 0.179 ? "#0f172a" : "#ffffff";
 }
 
-export function LiveScores({ isLight, language }: LiveScoresProps) {
+/**
+ * Memoised: the header hide-on-scroll state lives in App and re-renders it on
+ * every show/hide toggle. Without memo, that re-rendered every fixture row of
+ * this page while the reader was scrolling — the scroll jank on phones.
+ */
+export const LiveScores = memo(function LiveScores({ isLight, language }: LiveScoresProps) {
   const today = localIsoDate(new Date());
   const [date, setDate] = useState(today);
   const [days, setDays] = useState<Record<string, DayState>>({});
@@ -432,7 +437,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
       return (
         <span className={`inline-flex items-center gap-1 text-[11px] font-bold tabular-nums ${liveText}`}>
           <span className="relative flex h-1.5 w-1.5">
-            <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-70 ${liveDot}`} />
+            <span className={`absolute inline-flex h-full w-full rounded-full opacity-40 ${liveDot}`} />
             <span className={`relative inline-flex h-1.5 w-1.5 rounded-full ${liveDot}`} />
           </span>
           {match.statusLabel || copy.live}
@@ -597,6 +602,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
             alt=""
             width={compact ? 20 : 24}
             height={compact ? 20 : 24}
+            loading="lazy"
             decoding="async"
             // Verbatim from the feed, so it is already a path this origin trusts.
             // Sent with no referer: the CDN serves it either way, and there is no
@@ -958,7 +964,10 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           {sections.map(({ league, matches: leagueMatches, liveCount: liveInLeague }) => {
             const folded = collapsed.has(league.id);
             return (
-            <section key={league.id} className={`overflow-hidden rounded-2xl border ${card}`}>
+            <section
+              key={league.id}
+              className={`overflow-hidden rounded-2xl border [content-visibility:auto] [contain-intrinsic-size:auto_480px] ${card}`}
+            >
               <button
                 type="button"
                 onClick={() =>
@@ -1031,4 +1040,4 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
       )}
     </div>
   );
-}
+});
