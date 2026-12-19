@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CalendarDays,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Loader2,
@@ -108,7 +109,10 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   const [leagueId, setLeagueId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [liveOnly, setLiveOnly] = useState(false);
-  /** Crests that returned 404, so the initials badge is used instead. */  const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
+  /** Leagues the reader folded shut. Kept per visit, not persisted. */
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  /** Crests that returned 404, so the initials badge is used instead. */
+  const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
   const requestId = useRef(0);
   const chipStripRef = useRef<HTMLDivElement | null>(null);
   /** Which edges still hide chips, so the arrow buttons only appear when useful. */
@@ -148,6 +152,8 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           ? "Live ရလဒ် ဆွဲယူ၍ မရပါ။ အင်တာနက်ချိတ်ဆက်မှုကို စစ်ပြီး ပြန်ကြိုးစားပါ။"
           : "Could not load live scores. Check your connection and try again.",
       count: language === "mm" ? "ပွဲ" : "fixtures",
+      collapse: language === "mm" ? "ခေါက်သိမ်းမည်" : "Collapse league",
+      expand: language === "mm" ? "ဖြန့်မည်" : "Expand league",
     }),
     [language]
   );
@@ -373,7 +379,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
 
     if (!hasScore) {
       return (
-        <span className={`text-xs font-semibold tabular-nums ${muted}`}>
+        <span className={`text-xs font-medium tabular-nums ${muted}`}>
           {kickoffTime(match.kickoff, language)}
         </span>
       );
@@ -382,7 +388,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
     return (
       <>
         <span
-          className={`text-sm font-bold leading-none tabular-nums ${
+          className={`text-sm font-semibold leading-none tabular-nums ${
             match.status === "live" ? "text-emerald-500" : strong
           }`}
         >
@@ -406,19 +412,19 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
   const matchRow = (match: LiveMatch, homeWon: boolean, awayWon: boolean) => (
     <li
       key={match.id}
-      className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 px-2 py-2.5 md:gap-2 md:px-4"
+      className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 px-3 py-2.5 md:gap-2 md:px-4"
     >
-      <div className={`flex min-w-0 items-center gap-1 md:gap-2 ${awayWon ? "opacity-55" : ""}`}>
+      <div className={`flex min-w-0 items-center gap-1.5 ${awayWon ? "opacity-55" : ""}`}>
         {crest(match.home, awayWon)}
-        <span className={`min-w-0 truncate text-[12.5px] font-semibold leading-tight md:text-sm ${strong}`}>
+        <span className={`min-w-0 truncate text-[13px] font-medium leading-tight md:text-sm ${strong}`}>
           {match.home.name}
         </span>
       </div>
       <div className="flex w-11 shrink-0 flex-col items-center justify-center md:w-16">
         {centreColumn(match)}
       </div>
-      <div className={`flex min-w-0 items-center justify-end gap-1 md:gap-2 ${homeWon ? "opacity-55" : ""}`}>
-        <span className={`min-w-0 truncate text-right text-[12.5px] font-semibold leading-tight md:text-sm ${strong}`}>
+      <div className={`flex min-w-0 items-center justify-end gap-1.5 ${homeWon ? "opacity-55" : ""}`}>
+        <span className={`min-w-0 truncate text-right text-[13px] font-medium leading-tight md:text-sm ${strong}`}>
           {match.away.name}
         </span>
         {crest(match.away, homeWon)}
@@ -721,11 +727,27 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
         </div>
       ) : (
         <div className="space-y-4">
-          {sections.map(({ league, matches: leagueMatches }) => (
+          {sections.map(({ league, matches: leagueMatches }) => {
+            const folded = collapsed.has(league.id);
+            return (
             <section key={league.id} className={`overflow-hidden rounded-2xl border ${card}`}>
-              <div
-                className={`flex items-center gap-2.5 border-b px-4 py-3 ${
-                  isLight ? "border-slate-200 bg-slate-50" : "border-slate-800 bg-slate-950/40"
+              {/* The whole header is the toggle, the way FotMob folds a league:
+                  16px / weight 500 rather than a bold title, so it reads as a
+                  label above the rows instead of competing with them. */}
+              <button
+                type="button"
+                onClick={() =>
+                  setCollapsed((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(league.id)) next.delete(league.id);
+                    else next.add(league.id);
+                    return next;
+                  })
+                }
+                aria-expanded={!folded}
+                aria-label={`${folded ? copy.expand : copy.collapse}: ${league.name}`}
+                className={`flex w-full items-center gap-2.5 px-4 py-3 text-left transition ${
+                  isLight ? "bg-slate-50 hover:bg-slate-100" : "bg-slate-950/40 hover:bg-slate-900/60"
                 }`}
               >
                 {league.hasLive && (
@@ -734,52 +756,49 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
                     <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
                   </span>
                 )}
-                {/* Same size as the team names but heavier and full-contrast:
-                    a section header has to outrank the rows beneath it without
-                    needing a larger type size, which would look like a title
-                    competing with the content. */}
-                <span className={`min-w-0 flex-1 truncate text-[15px] font-extrabold tracking-tight ${strong}`}>
+                <span className={`min-w-0 flex-1 truncate text-[15px] font-bold ${strong}`}>
                   {league.name}
                 </span>
                 {league.country && (
                   <span
-                    className={`hidden shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold sm:inline ${
-                      isLight ? "bg-slate-200/70 text-slate-600" : "bg-slate-800 text-slate-400"
-                    }`}
+                    className={`hidden shrink-0 text-xs font-normal sm:inline ${muted}`}
                   >
                     {league.country}
                   </span>
                 )}
-                <span
-                  className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
-                    isLight ? "bg-slate-200/70 text-slate-600" : "bg-slate-800 text-slate-400"
-                  }`}
-                >
+                <span className={`shrink-0 text-xs font-normal tabular-nums ${muted}`}>
                   {league.count}
                 </span>
-              </div>
-              {/* One row per match, the shape every live-scores list settles on:
-                  home crest and name on the left, the score in a fixed centre
-                  column, away name and crest on the right. It fills the width of
-                  the card instead of leaving the middle hollow, and the centre
-                  column never moves because its width is fixed. */}
-              <ul className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
-                {leagueMatches.map((match) => {
-                  const homeWon =
-                    match.status === "finished" &&
-                    match.home.score !== null &&
-                    match.away.score !== null &&
-                    match.home.score > match.away.score;
-                  const awayWon =
-                    match.status === "finished" &&
-                    match.home.score !== null &&
-                    match.away.score !== null &&
-                    match.away.score > match.home.score;
-                  return matchRow(match, homeWon, awayWon);
-                })}
-              </ul>
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 transition-transform ${muted} ${folded ? "-rotate-90" : ""}`}
+                  aria-hidden="true"
+                />
+              </button>
+              {!folded && (
+                /* One row per match, the shape every live-scores list settles
+                   on: home crest and name on the left, the score in a fixed
+                   centre column, away name and crest on the right. It fills the
+                   width of the card instead of leaving the middle hollow, and
+                   the centre column never moves because its width is fixed. */
+                <ul className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
+                  {leagueMatches.map((match) => {
+                    const homeWon =
+                      match.status === "finished" &&
+                      match.home.score !== null &&
+                      match.away.score !== null &&
+                      match.home.score > match.away.score;
+                    const awayWon =
+                      match.status === "finished" &&
+                      match.home.score !== null &&
+                      match.away.score !== null &&
+                      match.away.score > match.home.score;
+                    return matchRow(match, homeWon, awayWon);
+                  })}
+                </ul>
+              )}
             </section>
-          ))}
+            );
+          })}
           <p className={`text-center text-xs ${muted}`}>
             {visible.length} {copy.count} · {describeDate(date, language)}
             {current ? ` · ${Math.max(0, Math.round((Date.now() - current.loadedAt) / 60000))} ${copy.updatedAgo}` : ""}
