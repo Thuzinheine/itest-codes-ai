@@ -12,6 +12,7 @@ import {
   parseOcrPipeText,
   teamNameKey,
 } from "./lib/scan-utils.ts";
+import { callCloudVisionOcr } from "./lib/vision-ocr.ts";
 import {
   buildDeterministicComparison,
   matchRowsDeterministically,
@@ -2706,7 +2707,7 @@ Never strip "=" from "= -65". Copy every fixture from top to bottom. Do not skip
 
       let rawResponseText = "";
       let extractedOcrText = "";
-      let usedPipeline: "two-step-fast" | "two-step" | "single-pass" = "single-pass";
+      let usedPipeline: "cloud-vision" | "two-step-fast" | "two-step" | "single-pass" = "single-pass";
       let parallelNameCheckPromise: Promise<Map<number, { homeTeam: string; awayTeam: string }> | null> | null = null;
 
       const totalScanBudgetMs = Number(
@@ -2719,7 +2720,52 @@ Never strip "=" from "= -65". Copy every fixture from top to bottom. Do not skip
           ? Math.min(Math.floor(totalScanBudgetMs * 0.72), 34_000)
           : Math.min(Math.floor(totalScanBudgetMs * 0.58), 26_000);
 
-      if (apiProvider === "openrouter") {
+      // Dedicated OCR Engine (Google Cloud Vision DOCUMENT_TEXT_DETECTION):
+      // When GOOGLE_CLOUD_VISION_API_KEY is configured on the server, run exact
+      // Burmese bounding-box OCR first (~1–3s, zero club-name hallucination).
+      // Falls back seamlessly to Gemini/OpenRouter if unset or if Vision fails.
+      const cloudVisionKey = String(process.env.GOOGLE_CLOUD_VISION_API_KEY || "").trim();
+      let cloudVisionDiag: {
+        status: "not-configured" | "used" | "no-rows" | "error" | "blocked";
+        words?: number;
+        rows?: number;
+        error?: string;
+      } = { status: cloudVisionKey ? (serverApiKeysAllowed() ? "no-rows" : "blocked") : "not-configured" };
+
+      if (image && cloudVisionKey && serverApiKeysAllowed()) {
+        try {
+          const cvStartedAt = Date.now();
+          const cvResult = await callCloudVisionOcr(
+            cloudVisionKey,
+            image,
+            sheetType,
+            Math.min(20_000, totalScanBudgetMs - 5000)
+          );
+          if (cvResult.rows.length > 0) {
+            extractedOcrText = cvResult.rawText;
+            rawResponseText = JSON.stringify({ scannedMatches: cvResult.rows });
+            usedPipeline = "cloud-vision";
+            cloudVisionDiag = { status: "used", words: cvResult.wordCount, rows: cvResult.rows.length };
+            console.log(
+              `[scan ${sheetType}/${mode}] cloud-vision ok: ` +
+                `time=${Date.now() - cvStartedAt}ms, words=${cvResult.wordCount}, rows=${cvResult.rows.length}`
+            );
+          } else {
+            cloudVisionDiag = { status: "no-rows", words: cvResult.wordCount, rows: 0 };
+            console.warn(
+              `[scan ${sheetType}/${mode}] cloud-vision returned 0 rows (${cvResult.wordCount} words); falling back to AI OCR`
+            );
+          }
+        } catch (cvErr: any) {
+          const safeMsg = String(cvErr?.message || cvErr).replace(cloudVisionKey, "[REDACTED]").slice(0, 400);
+          cloudVisionDiag = { status: "error", error: safeMsg };
+          console.warn(`[scan ${sheetType}/${mode}] cloud-vision fallback to AI OCR:`, safeMsg);
+        }
+      }
+
+      if (rawResponseText) {
+        // Already extracted by dedicated Cloud Vision OCR — skip LLM providers.
+      } else if (apiProvider === "openrouter") {
         const openRouterConnections = resolveOpenRouterConnections(req.body);
         if (openRouterConnections.length === 0) {
           return res.status(400).json({
@@ -3218,7 +3264,7 @@ Never strip "=" from "= -65". Copy every fixture from top to bottom. Do not skip
           fs.mkdirSync(dumpDir, { recursive: true });
           fs.writeFileSync(
             path.join(dumpDir, `last-scan-${sheetType}.json`),
-            JSON.stringify({ at: new Date().toISOString(), mode, ...parsed }, null, 2),
+            JSON.stringify({ at: new Date().toISOString(), mode, cloudVisionDiag, ...parsed }, null, 2),
             "utf8"
           );
         } catch {}
