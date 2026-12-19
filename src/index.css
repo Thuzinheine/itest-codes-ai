@@ -211,6 +211,33 @@
   --color-teal-300: #bcc0ba;
   --color-teal-400: #8e948d;
   --color-teal-500: #6b7280;
+
+  /* Amber and red stay warm so a discrepant row still reads as a warning,
+     but the 100/200 tints were the loudest thing on paper — an alias chip
+     at #FEF3C7 sat like a highlighter mark on a white card. The whole ramp
+     is desaturated to a sand that is barely a tint, and the ink side keeps
+     enough depth to clear 4.5:1 on it. */
+  --color-amber-50: #faf8f3;
+  --color-amber-100: #f7f3ea;
+  --color-amber-200: #efe7d8;
+  --color-amber-300: #d8cbb2;
+  --color-amber-400: #b9a37d;
+  --color-amber-500: #9a7f52;
+  --color-amber-600: #7d6438;
+  --color-amber-700: #6b5322;
+  --color-amber-800: #57431b;
+  --color-amber-900: #463616;
+
+  --color-red-50: #fdf8f7;
+  --color-red-100: #f9ecea;
+  --color-red-200: #efd7d3;
+  --color-red-300: #dfb2ab;
+  --color-red-400: #c98a80;
+  --color-red-500: #b25c50;
+  --color-red-600: #9c4438;
+  --color-red-700: #85372c;
+  --color-red-800: #6d2e25;
+  --color-red-900: #5a271f;
 }
 
 html,

@@ -877,19 +877,19 @@ function TeamDisplay(props: {
   return (
     <div
       className={`rounded-xl border ${
-        grid ? "flex flex-col gap-2 p-3" : "flex flex-wrap items-center gap-2 px-3 py-2"
-      } ${isLight ? "border-slate-200 bg-slate-50" : "border-slate-800 bg-slate-950/60"}`}
+        grid ? "flex flex-col gap-1.5 p-2.5 sm:p-3" : "flex flex-wrap items-center gap-1.5 px-3 py-2"
+      } ${isLight ? "border-slate-200 bg-white" : "border-slate-800 bg-slate-950/60"}`}
     >
       <div className={`flex items-center gap-2 min-w-0 ${grid ? "" : "flex-1"}`}>
         <span
-          className={`shrink-0 text-right text-xs font-mono ${
+          className={`shrink-0 text-right text-xs font-mono tabular-nums ${
             grid ? "w-5" : "w-6"
           } ${isLight ? "text-slate-400" : "text-slate-500"}`}
         >
           {index + 1}
         </span>
         <span
-          className={`min-w-0 text-sm font-medium break-words ${
+          className={`min-w-0 text-sm leading-snug break-words ${
             isLight ? "text-slate-900" : "text-slate-100"
           }`}
         >
@@ -898,7 +898,7 @@ function TeamDisplay(props: {
         {grid && props.showLeague && (
           <span
             className={`shrink-0 text-[10px] px-1.5 py-0.5 rounded ${
-              isLight ? "bg-slate-200 text-slate-600" : "bg-slate-800 text-slate-400"
+              isLight ? "bg-slate-100 text-slate-600" : "bg-slate-800 text-slate-400"
             }`}
           >
             {props.league}
@@ -912,8 +912,10 @@ function TeamDisplay(props: {
             <span
               key={alias}
               title={language === "mm" ? "data/team-names.txt မှ ပြင်ရန်" : "Edit data/team-names.txt"}
-              className={`text-xs px-2 py-0.5 rounded-full ${
-                isLight ? "bg-amber-100 text-amber-800" : "bg-amber-500/15 text-warn"
+              className={`text-[11px] leading-tight px-2 py-[3px] rounded-full ${
+                isLight
+                  ? "bg-slate-100 text-slate-600 border border-slate-200"
+                  : "bg-amber-500/15 text-warn"
               }`}
             >
               {alias}
@@ -4291,7 +4293,11 @@ export default function App() {
                     </div>
                   </div>
                   <div
-                    className={`absolute top-0 right-0 bg-gradient-to-l from-slate-200/70 to-slate-100/40 ${isLight ? "text-info-ink" : "text-info"} text-xs font-bold leading-none px-4 py-2 rounded-bl-2xl uppercase border-l border-b border-sky-500/30 backdrop-blur-sm whitespace-nowrap`}
+                    className={`absolute top-0 right-0 bg-gradient-to-l text-xs font-bold leading-none px-4 py-2 rounded-bl-2xl uppercase border-l border-b border-sky-500/30 backdrop-blur-sm whitespace-nowrap ${
+                      isLight
+                        ? "from-slate-200/70 to-slate-100/40 text-info-ink"
+                        : "from-sky-500/30 to-blue-500/10 text-info"
+                    }`}
                   >
                     {t("onlineBadge")}
                   </div>
@@ -6799,7 +6805,7 @@ export default function App() {
                   {registryMeta.sha && (
                     <span
                       title={registryMeta.sha}
-                      className={`text-[11px] font-mono ${isLight ? "text-slate-400" : "text-slate-500"}`}
+                      className={`text-[11px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}
                     >
                       {registryMeta.sha.slice(0, 7)}
                     </span>
@@ -7050,7 +7056,14 @@ export default function App() {
                           <ChevronRight className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      <div key={teamViewMode} className="fade-swap grid grid-cols-1 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-2">
+                      <div
+                        key={teamViewMode}
+                        className={`fade-swap ${
+                          teamViewMode === "grid"
+                            ? "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-2"
+                            : "space-y-2"
+                        }`}
+                      >
                         {group.teams.map((team, index) => (
                           <TeamDisplay
                             key={`${team.name}-${index}`}
@@ -7059,7 +7072,7 @@ export default function App() {
                             league={group.league}
                             isLight={isLight}
                             language={language}
-                            view="grid"
+                            view={teamViewMode}
                             showLeague={false}
                           />
                         ))}
