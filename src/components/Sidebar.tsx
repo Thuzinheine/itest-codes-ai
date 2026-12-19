@@ -89,7 +89,7 @@ export interface SidebarProps {
 }
 
 const ACTIVE_ITEM =
-  "bg-emerald-500 text-slate-950 font-bold shadow-md shadow-emerald-500/20";
+  "bg-fill text-on-fill font-bold shadow-md shadow-emerald-500/20";
 
 /** Item background + label colour when the item is not the current page. */
 function idleItem(isLight: boolean): string {
@@ -97,8 +97,8 @@ function idleItem(isLight: boolean): string {
 }
 
 const BADGE_TONE: Record<BadgeTone, { light: string; dark: string }> = {
-  emerald: { light: "bg-emerald-50 text-emerald-700", dark: "bg-emerald-500/20 text-emerald-500" },
-  amber: { light: "bg-amber-50 text-amber-700", dark: "bg-amber-500/20 text-amber-500" },
+  emerald: { light: "bg-emerald-50 text-good", dark: "bg-emerald-500/20 text-good" },
+  amber: { light: "bg-amber-50 text-warn", dark: "bg-amber-500/20 text-warn" },
   neutral: { light: "bg-slate-200 text-slate-700", dark: "bg-slate-700 text-slate-300" },
 };
 
@@ -222,9 +222,7 @@ export function Sidebar({
                   {t("appName")}
                 </h1>
                 <span
-                  className={`block text-[11px] font-medium leading-tight truncate ${
-                    isLight ? "text-emerald-600" : "text-emerald-500"
-                  }`}
+                  className={`block text-[11px] font-medium leading-tight truncate text-good`}
                 >
                   {t("appSub")}
                 </span>
@@ -311,7 +309,7 @@ export function Sidebar({
                     ) : (
                       <span
                         className={`px-2 py-0.5 rounded-full text-xs font-mono ${
-                          active ? "bg-slate-950/20 text-slate-950" : isLight ? tone.light : tone.dark
+                          active ? "bg-on-fill text-fill" : isLight ? tone.light : tone.dark
                         }`}
                       >
                         {item.count ?? 0}
@@ -359,20 +357,14 @@ export function Sidebar({
             >
               <Key
                 className={`w-4 h-4 ${
-                  keyActive
-                    ? isLight
-                      ? "text-emerald-600"
-                      : "text-emerald-500"
-                    : isLight
-                    ? "text-slate-400"
-                    : "text-slate-500"
+                  keyActive ? "text-good" : isLight ? "text-slate-400" : "text-slate-500"
                 }`}
                 strokeWidth={2.6}
               />
               <span
                 className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 ${
                   isLight ? "border-white" : "border-slate-900"
-                } ${keyActive ? "bg-emerald-500" : isLight ? "bg-slate-300" : "bg-slate-600"}`}
+                } ${keyActive ? "bg-good" : isLight ? "bg-slate-300" : "bg-slate-600"}`}
               />
             </span>
           </span>
@@ -397,9 +389,7 @@ export function Sidebar({
                       ? isLight
                         ? "text-slate-500 font-mono"
                         : "text-slate-400 font-mono"
-                      : isLight
-                      ? "text-amber-600"
-                      : "text-amber-500"
+                      : "text-warn"
                   }`}
                 >
                   {keyActive ? maskedKey : language === "mm" ? "Key မရှိသေးပါ" : "No key set"}
@@ -447,7 +437,7 @@ export function Sidebar({
                 }`}
               >
                 <span className="relative h-9 w-9 shrink-0">
-                  <span className="flex h-9 w-9 items-center justify-center rounded-full overflow-hidden border border-emerald-500/40 bg-emerald-500/15 text-xs font-bold text-emerald-500">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-full overflow-hidden border border-good/40 bg-good/10 text-xs font-bold text-good">
                     {googleUser.photoURL && !avatarFailed ? (
                       <img
                         src={googleUser.photoURL}
@@ -461,7 +451,7 @@ export function Sidebar({
                     )}
                   </span>
                   <span
-                    className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 bg-emerald-500 ${
+                    className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 bg-good ${
                       isLight ? "border-white" : "border-slate-900"
                     }`}
                   />
@@ -501,8 +491,8 @@ export function Sidebar({
                       aria-label={language === "mm" ? "Google Sign Out လုပ်ရန်" : "Sign out of Google"}
                       className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg transition-colors duration-150 [@media(pointer:fine)]:md:h-8 [@media(pointer:fine)]:md:w-8 ${
                         isLight
-                          ? "text-slate-500 hover:bg-red-50 hover:text-red-600"
-                          : "text-slate-400 hover:bg-red-500/15 hover:text-red-400"
+                          ? "text-slate-500 hover:bg-red-50 hover:text-bad"
+                          : "text-slate-400 hover:bg-red-500/15 hover:text-bad"
                       }`}
                     >
                       <LogOut className="w-4 h-4" />

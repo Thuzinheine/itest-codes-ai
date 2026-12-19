@@ -913,7 +913,7 @@ function TeamDisplay(props: {
               key={alias}
               title={language === "mm" ? "data/team-names.txt မှ ပြင်ရန်" : "Edit data/team-names.txt"}
               className={`text-xs px-2 py-0.5 rounded-full ${
-                isLight ? "bg-amber-100 text-amber-800" : "bg-amber-500/15 text-amber-400"
+                isLight ? "bg-amber-100 text-amber-800" : "bg-amber-500/15 text-warn"
               }`}
             >
               {alias}
@@ -969,8 +969,8 @@ function DraftAliasAdder(props: {
         onClick={() => setOpen(true)}
         className={`inline-flex min-h-11 md:min-h-0 items-center gap-0.5 rounded-full border border-dashed px-2.5 py-1 md:px-2 md:py-0.5 text-[11px] font-medium transition ${
           props.isLight
-            ? "border-slate-300 text-slate-500 hover:border-amber-400 hover:text-amber-700"
-            : "border-slate-700 text-slate-400 hover:border-amber-500/60 hover:text-amber-300"
+            ? "border-slate-300 text-slate-500 hover:border-amber-400 hover:text-warn"
+            : "border-slate-700 text-slate-400 hover:border-amber-500/60 hover:text-warn"
         }`}
       >
         <Plus className="w-3 h-3" />
@@ -1007,7 +1007,7 @@ function DraftAliasAdder(props: {
         type="button"
         onClick={commit}
         aria-label={props.language === "mm" ? "အမည် ထည့်မည်" : "Add name"}
-        className={`inline-flex h-11 w-11 md:h-auto md:w-auto items-center justify-center ${props.isLight ? "text-emerald-600 hover:text-emerald-700" : "text-emerald-400 hover:text-emerald-300"}`}
+        className={`inline-flex h-11 w-11 md:h-auto md:w-auto items-center justify-center ${"text-good hover:text-good"}`}
       >
         <Check className="w-3.5 h-3.5" />
       </button>
@@ -3450,9 +3450,13 @@ export default function App() {
    * before React mounts and any overscroll/rubber-band area.
    */
   useEffect(() => {
-    const shell = isLight ? "#f8fafc" : "#0b1320";
+    const shell = isLight ? "#fbfbf9" : "#0b1320";
     document.documentElement.style.setProperty("--app-bg", shell);
     document.documentElement.style.colorScheme = isLight ? "light" : "dark";
+    // Drives the status-tone palette in index.css. Kept on <html> rather than
+    // the React root so it also reaches dialogs, tooltips and anything
+    // portalled out of the tree.
+    document.documentElement.dataset.theme = isLight ? "light" : "dark";
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", shell);
   }, [isLight]);
@@ -3646,17 +3650,17 @@ export default function App() {
    * keep the same hue but drop to the 600/700 shade on light backgrounds.
    */
   const accent = (dark: string, light: string) => (isLight ? light : dark);
-  const GOOD = "text-emerald-600";
-  const WARN = "text-amber-600";
-  const goodText = accent("text-emerald-500", GOOD);
-  const goodSoftText = accent("text-emerald-400", GOOD);
-  const warnText = accent("text-amber-500", WARN);
+  const GOOD = "text-good";
+  const WARN = "text-warn";
+  const goodText = accent("text-good", GOOD);
+  const goodSoftText = accent("text-good", GOOD);
+  const warnText = accent("text-warn", WARN);
   const goodChip = isLight
-    ? "bg-emerald-50 text-emerald-700 border-emerald-300"
-    : "bg-emerald-500/15 text-emerald-500 border-emerald-500/30";
+    ? "bg-emerald-50 text-good-ink border-emerald-300"
+    : "bg-fill/15 text-good border-emerald-500/30";
   const warnChip = isLight
-    ? "bg-amber-50 text-amber-700 border-amber-300"
-    : "bg-amber-500/15 text-amber-500 border-amber-500/30";
+    ? "bg-amber-50 text-warn border-amber-300"
+    : "bg-amber-500/15 text-warn border-amber-500/30";
 
   const pageTitle =
     activeTab === "dashboard"
@@ -3713,7 +3717,7 @@ export default function App() {
             <BrandLogo size={52} className="drop-shadow-lg" />
           </div>
           <div className="flex items-center gap-2">
-            <RefreshCw className="w-4 h-4 text-emerald-500 animate-spin" />
+            <RefreshCw className="w-4 h-4 text-good animate-spin" />
             <p className={`text-sm font-medium ${isLight ? "text-slate-600" : "text-slate-300"}`}>
               {language === "mm" ? "Google အကောင့် အခြေအနေ စစ်ဆေးနေသည်…" : "Checking Google account session…"}
             </p>
@@ -3748,7 +3752,7 @@ export default function App() {
           preserveAspectRatio="xMinYMid slice"
           fill="none"
           className={`pointer-events-none absolute inset-0 h-full w-full ${
-            isLight ? "text-slate-900/[0.04]" : "text-emerald-400/[0.06]"
+            isLight ? "text-slate-900/[0.04]" : "text-good/[0.06]"
           }`}
         >
           <circle cx="320" cy="450" r="240" stroke="currentColor" strokeWidth="1.2" />
@@ -3858,8 +3862,8 @@ export default function App() {
                   <p
                     className={`rounded-xl px-3.5 py-2.5 text-xs border ${
                       isLight
-                        ? "bg-red-50 border-red-200 text-red-700"
-                        : "bg-red-500/10 border-red-500/30 text-red-300"
+                        ? "bg-red-50 border-red-200 text-bad"
+                        : "bg-red-500/10 border-red-500/30 text-bad"
                     }`}
                   >
                     {authNotice}
@@ -3893,7 +3897,7 @@ export default function App() {
       className={`h-screen overflow-hidden flex flex-col md:flex-row font-sans text-base transition-colors duration-200 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:pt-0 md:pb-0 ${
         isLight
           ? "bg-slate-50 text-slate-900"
-          : "bg-slate-950 text-slate-100 selection:bg-emerald-500 selection:text-slate-950"
+          : "bg-slate-950 text-slate-100 selection:bg-fill selection:text-slate-950"
       }`}
     >
       {/* LEFT SIDEBAR MENU — pinned: it never scrolls with the page. */}
@@ -4013,7 +4017,7 @@ export default function App() {
           }`}
         >
           {toastMsg && (
-            <div className={`fixed bottom-6 right-6 z-50 rounded-xl px-4 py-3 text-sm font-medium shadow-lg border animate-fadeIn ${isLight ? "bg-white text-emerald-700 border-emerald-300" : "bg-emerald-500/15 border-emerald-500/40 text-emerald-400"}`}>
+            <div className={`fixed bottom-6 right-6 z-50 rounded-xl px-4 py-3 text-sm font-medium shadow-lg border animate-fadeIn ${isLight ? "bg-white text-good border-emerald-300" : "bg-fill/15 border-emerald-500/40 text-good"}`}>
               ✓ {toastMsg}
             </div>
           )}
@@ -4037,12 +4041,12 @@ export default function App() {
             <div
               className={`rounded-2xl p-4 text-sm flex items-center justify-between gap-3 border ${
                 isLight
-                  ? "bg-red-50 border-red-200 text-red-700"
-                  : "bg-red-950/40 border-red-500/30 text-red-300"
+                  ? "bg-red-50 border-red-200 text-bad"
+                  : "bg-red-950/40 border-red-500/30 text-bad"
               }`}
             >
               <div className="flex items-center gap-3 min-w-0">
-                <ShieldAlert className="w-5 h-5 text-red-500 shrink-0" />
+                <ShieldAlert className="w-5 h-5 text-bad shrink-0" />
                 <div className="min-w-0 space-y-1">
                   <p className="break-words">{friendlyErrorText(error)}</p>
                   {/* Which provider/model was asked, so a timeout is actionable:
@@ -4056,7 +4060,7 @@ export default function App() {
                       openRouterConnections[0]?.model || DEFAULT_OPENROUTER_MODEL
                     );
                     return label ? (
-                      <p className={`text-[11px] ${isLight ? "text-red-500/80" : "text-red-400/70"}`}>
+                      <p className={`text-[11px] ${isLight ? "text-bad/80" : "text-bad/70"}`}>
                         {label}
                       </p>
                     ) : null;
@@ -4091,7 +4095,7 @@ export default function App() {
                       the text, and `self-start` stops the header row from
                       stretching when the badge is the taller of the two. */}
                   <div className="flex items-start gap-3.5 mb-5 pr-24">
-                    <div className={`shrink-0 p-3 rounded-xl ${isLight ? "bg-emerald-50 text-emerald-700" : "bg-emerald-500/10 text-emerald-500"}`}>
+                    <div className={`shrink-0 p-3 rounded-xl ${isLight ? "bg-emerald-50 text-good" : "bg-fill/10 text-good"}`}>
                       <FileText className="w-6 h-6" />
                     </div>
                     <div className="min-w-0">
@@ -4104,7 +4108,7 @@ export default function App() {
                     </div>
                   </div>
                   <div
-                    className={`absolute top-0 right-0 bg-gradient-to-l from-emerald-500/30 to-teal-500/10 ${goodSoftText} text-xs font-bold leading-none px-4 py-2 rounded-bl-2xl uppercase border-l border-b border-emerald-500/30 backdrop-blur-sm whitespace-nowrap`}
+                    className={`absolute top-0 right-0 bg-gradient-to-l from-emerald-500/20 to-teal-500/10 ${isLight ? "text-good-ink" : "text-good"} text-xs font-bold leading-none px-4 py-2 rounded-bl-2xl uppercase border-l border-b border-emerald-500/30 backdrop-blur-sm whitespace-nowrap`}
                   >
                     {t("localBadge")}
                   </div>
@@ -4137,7 +4141,7 @@ export default function App() {
                             {localImages.map((src, idx) => (
                               <div key={idx} className="relative group rounded-lg overflow-hidden border border-slate-700 bg-slate-950">
                                 <img src={src} alt={`Local ${idx + 1}`} className="h-24 w-full object-cover" />
-                                <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] font-mono text-emerald-300">
+                                <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] font-mono text-good">
                                   #{idx + 1}
                                 </span>
                                 <button
@@ -4171,7 +4175,7 @@ export default function App() {
                               className={`inline-flex min-h-11 min-w-11 md:min-h-0 md:min-w-0 items-center justify-center px-3 py-1.5 md:px-2.5 md:py-1 rounded-lg text-xs font-semibold ${
                                 isLight
                                   ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
-                                  : "bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30"
+                                  : "bg-fill/20 text-good hover:bg-fill/30"
                               }`}
                             >
                               + {language === "mm" ? "ပုံထပ်ထည့်" : "Add more"}
@@ -4183,7 +4187,7 @@ export default function App() {
                               e.stopPropagation();
                               setLocalImages([]);
                             }}
-                            className="inline-flex min-h-11 min-w-11 md:min-h-0 md:min-w-0 items-center justify-center px-3 py-1.5 md:px-2.5 md:py-1 rounded-lg text-xs bg-red-500/15 text-red-400 hover:bg-red-500/25"
+                            className="inline-flex min-h-11 min-w-11 md:min-h-0 md:min-w-0 items-center justify-center px-3 py-1.5 md:px-2.5 md:py-1 rounded-lg text-xs bg-red-500/15 text-bad hover:bg-red-500/25"
                           >
                             {localImages.length > 1
                               ? language === "mm" ? "အားလုံးဖယ်" : "Clear all"
@@ -4230,8 +4234,8 @@ export default function App() {
                       disabled={loadingLocal || loadingBoth}
                       className={`w-full h-11 md:h-10 px-4 rounded-xl font-bold text-sm leading-none transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-md relative overflow-hidden ${
                         loadingLocal
-                          ? "bg-emerald-950/80 border-2 border-emerald-500 text-emerald-300 shadow-emerald-500/20 cursor-wait"
-                          : "bg-emerald-500 text-slate-950 hover:bg-emerald-400 shadow-emerald-500/30"
+                          ? "bg-emerald-950/80 border-2 border-emerald-500 text-good shadow-emerald-500/20 cursor-wait"
+                          : "bg-fill text-on-fill hover:opacity-90 shadow-emerald-500/30"
                       }`}
                     >
                       {loadingLocal ? (
@@ -4242,7 +4246,7 @@ export default function App() {
                               {language === "mm" ? "Local စကန်ဖတ်နေသည်..." : "Scanning Local..."}
                               {localBatchStatus ? ` (${localBatchStatus.current}/${localBatchStatus.total})` : ""}
                             </span>
-                            <span className="font-mono bg-emerald-500/20 px-2 py-0.5 rounded text-xs text-emerald-300">
+                            <span className="font-mono bg-fill/20 px-2 py-0.5 rounded text-xs text-good">
                               {localProgress}%
                             </span>
                             <span className={`font-mono text-xs ${goodSoftText}`}>{scanElapsed}s</span>
@@ -4274,7 +4278,7 @@ export default function App() {
                   }`}
                 >
                   <div className="flex items-start gap-3.5 mb-5 pr-24">
-                    <div className={`shrink-0 p-3 rounded-xl ${isLight ? "bg-sky-50 text-sky-600" : "bg-sky-500/10 text-sky-500"}`}>
+                    <div className={`shrink-0 p-3 rounded-xl ${isLight ? "bg-slate-100 text-info-ink" : "bg-sky-500/10 text-info"}`}>
                       <ExternalLink className="w-6 h-6" />
                     </div>
                     <div className="min-w-0">
@@ -4287,7 +4291,7 @@ export default function App() {
                     </div>
                   </div>
                   <div
-                    className={`absolute top-0 right-0 bg-gradient-to-l from-sky-500/30 to-blue-500/10 text-sky-400 text-xs font-bold leading-none px-4 py-2 rounded-bl-2xl uppercase border-l border-b border-sky-500/30 backdrop-blur-sm whitespace-nowrap`}
+                    className={`absolute top-0 right-0 bg-gradient-to-l from-slate-200/70 to-slate-100/40 ${isLight ? "text-info-ink" : "text-info"} text-xs font-bold leading-none px-4 py-2 rounded-bl-2xl uppercase border-l border-b border-sky-500/30 backdrop-blur-sm whitespace-nowrap`}
                   >
                     {t("onlineBadge")}
                   </div>
@@ -4320,7 +4324,7 @@ export default function App() {
                             {onlineImages.map((src, idx) => (
                               <div key={idx} className="relative group rounded-lg overflow-hidden border border-slate-700 bg-slate-950">
                                 <img src={src} alt={`Online ${idx + 1}`} className="h-24 w-full object-cover" />
-                                <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] font-mono text-sky-300">
+                                <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] font-mono text-info">
                                   #{idx + 1}
                                 </span>
                                 <button
@@ -4339,7 +4343,7 @@ export default function App() {
                           </div>
                         )}
                         <div className="flex flex-wrap items-center justify-center gap-2 pointer-events-auto">
-                          <p className="text-xs text-sky-500 font-medium">
+                          <p className="text-xs text-info font-medium">
                             {language === "mm"
                               ? `${onlineImages.length} ပုံ တင်ပြီး (${MAX_BATCH_IMAGES} ပုံအထိ)`
                               : `${onlineImages.length} image(s) queued`}
@@ -4354,7 +4358,7 @@ export default function App() {
                               className={`inline-flex min-h-11 min-w-11 md:min-h-0 md:min-w-0 items-center justify-center px-3 py-1.5 md:px-2.5 md:py-1 rounded-lg text-xs font-semibold ${
                                 isLight
                                   ? "bg-sky-100 text-sky-800 hover:bg-sky-200"
-                                  : "bg-sky-500/20 text-sky-300 hover:bg-sky-500/30"
+                                  : "bg-sky-500/20 text-info hover:bg-sky-500/30"
                               }`}
                             >
                               + {language === "mm" ? "ပုံထပ်ထည့်" : "Add more"}
@@ -4366,7 +4370,7 @@ export default function App() {
                               e.stopPropagation();
                               setOnlineImages([]);
                             }}
-                            className="inline-flex min-h-11 min-w-11 md:min-h-0 md:min-w-0 items-center justify-center px-3 py-1.5 md:px-2.5 md:py-1 rounded-lg text-xs bg-red-500/15 text-red-400 hover:bg-red-500/25"
+                            className="inline-flex min-h-11 min-w-11 md:min-h-0 md:min-w-0 items-center justify-center px-3 py-1.5 md:px-2.5 md:py-1 rounded-lg text-xs bg-red-500/15 text-bad hover:bg-red-500/25"
                           >
                             {onlineImages.length > 1
                               ? language === "mm" ? "အားလုံးဖယ်" : "Clear all"
@@ -4410,22 +4414,22 @@ export default function App() {
                       disabled={loadingOnline || loadingBoth}
                       className={`w-full h-11 md:h-10 px-4 rounded-xl font-bold text-sm leading-none transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-md relative overflow-hidden ${
                         loadingOnline
-                          ? "bg-sky-950/80 border-2 border-sky-500 text-sky-300 shadow-sky-500/20 cursor-wait"
-                          : "bg-sky-500 text-slate-950 hover:bg-sky-400 shadow-sky-500/30"
+                          ? "bg-sky-950/80 border-2 border-sky-500 text-info shadow-sky-500/20 cursor-wait"
+                          : "bg-info-fill text-on-info-fill shadow-sky-500/30 hover:opacity-90"
                       }`}
                     >
                       {loadingOnline ? (
                         <>
                           <div className="flex items-center gap-2">
-                            <Sparkles className="w-4 h-4 animate-spin text-sky-400" />
+                            <Sparkles className="w-4 h-4 animate-spin text-info" />
                             <span>
                               {language === "mm" ? "Online စကန်ဖတ်နေသည်..." : "Scanning Online..."}
                               {onlineBatchStatus ? ` (${onlineBatchStatus.current}/${onlineBatchStatus.total})` : ""}
                             </span>
-                            <span className="font-mono bg-sky-500/20 px-2 py-0.5 rounded text-xs text-sky-300">
+                            <span className="font-mono bg-sky-500/20 px-2 py-0.5 rounded text-xs text-info">
                               {onlineProgress}%
                             </span>
-                            <span className="font-mono text-xs text-sky-400/80">{scanElapsed}s</span>
+                            <span className="font-mono text-xs text-info/80">{scanElapsed}s</span>
                           </div>
                           <div className="absolute bottom-0 left-0 right-0 h-1 bg-slate-900 overflow-hidden">
                             <div
@@ -4454,8 +4458,8 @@ export default function App() {
                   disabled={loadingBoth || loadingLocal || loadingOnline}
                   className={`w-full h-11 md:h-10 px-4 rounded-xl font-bold text-sm leading-none transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-md relative overflow-hidden ${
                     loadingBoth
-                      ? "bg-gradient-to-r from-emerald-500/20 to-teal-500/20 border-2 border-emerald-500/40 text-emerald-300 cursor-wait shadow-emerald-500/10"
-                      : "bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 hover:from-emerald-400 hover:to-teal-400 shadow-emerald-500/20"
+                      ? "bg-gradient-to-r from-emerald-500/20 to-teal-500/20 border-2 border-emerald-500/40 text-good cursor-wait shadow-emerald-500/10"
+                      : "bg-fill text-on-fill hover:opacity-90 shadow-emerald-500/20"
                   }`}
                 >
                   {loadingBoth ? (
@@ -4465,7 +4469,7 @@ export default function App() {
                         <span>
                           {language === "mm" ? "စာရွက်နှစ်ခုလုံး စကန်ဖတ်နေသည်..." : "Scanning Both Sheets..."}
                         </span>
-                        <span className="font-mono bg-emerald-500/20 px-2 py-0.5 rounded text-xs text-emerald-300">
+                        <span className="font-mono bg-fill/20 px-2 py-0.5 rounded text-xs text-good">
                           {bothProgress}%
                         </span>
                         <span className={`font-mono text-xs ${goodSoftText}`}>{scanElapsed}s</span>
@@ -4509,7 +4513,7 @@ export default function App() {
                       onClick={() => setShowReferenceImage(!showReferenceImage)}
                       className={`min-h-11 md:min-h-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${
                         showReferenceImage
-                          ? "bg-sky-500 text-slate-950"
+                          ? "bg-info-fill text-on-info-fill"
                           : isLight
                           ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
                           : "bg-slate-800 text-slate-200 hover:bg-slate-700"
@@ -4524,8 +4528,8 @@ export default function App() {
                     onClick={() => handleAddMatchRow(scanSubTab)}
                     className={`min-h-11 md:min-h-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${
                       isLight
-                        ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
-                        : "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30"
+                        ? "bg-emerald-100 text-good hover:bg-emerald-200"
+                        : "bg-fill/15 text-good hover:bg-fill/25 border border-emerald-500/30"
                     }`}
                   >
                     <Plus className="w-4 h-4" />
@@ -4554,8 +4558,8 @@ export default function App() {
                     title={language === "mm" ? "စကန်ဒေတာများ ဖျက်မည်" : "Clear Scanned Data"}
                     className={`min-h-11 md:min-h-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${
                       isLight
-                        ? "bg-red-100 text-red-700 hover:bg-red-200"
-                        : "bg-red-950/60 text-red-300 hover:bg-red-900/60 border border-red-500/30"
+                        ? "bg-red-100 text-bad hover:bg-red-200"
+                        : "bg-red-950/60 text-bad hover:bg-red-900/60 border border-red-500/30"
                     }`}
                   >
                     <Trash2 className="w-4 h-4" />
@@ -4574,7 +4578,7 @@ export default function App() {
                       }}
                       className={`inline-flex min-h-11 md:min-h-0 items-center justify-center px-4 py-2 rounded-xl text-xs font-bold transition ${
                         scanSubTab === "local"
-                          ? "bg-emerald-500 text-slate-950 shadow-sm"
+                          ? "bg-fill text-on-fill shadow-sm"
                           : isLight
                           ? "text-slate-700 hover:bg-slate-100"
                           : "text-slate-300 hover:bg-slate-800"
@@ -4589,7 +4593,7 @@ export default function App() {
                       }}
                       className={`inline-flex min-h-11 md:min-h-0 items-center justify-center px-4 py-2 rounded-xl text-xs font-bold transition ${
                         scanSubTab === "online"
-                          ? "bg-sky-500 text-slate-950 shadow-sm"
+                          ? "bg-info-fill text-on-info-fill shadow-sm"
                           : isLight
                           ? "text-slate-700 hover:bg-slate-100"
                           : "text-slate-300 hover:bg-slate-800"
@@ -4609,7 +4613,7 @@ export default function App() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-sky-400">
+                      <span className="text-xs font-semibold text-info">
                         {scanSubTab === "local" ? "Local Baseline Image" : "Online Website Image"}
                       </span>
                       {currentReferenceImages.length > 1 && (
@@ -4621,7 +4625,7 @@ export default function App() {
                               onClick={() => setRefImageIdx(idx)}
                               className={`inline-flex min-h-11 min-w-11 md:min-h-0 md:min-w-0 items-center justify-center px-2 py-0.5 rounded text-xs font-mono font-bold transition ${
                                 safeRefImageIdx === idx
-                                  ? "bg-sky-500 text-slate-950"
+                                  ? "bg-info-fill text-on-info-fill"
                                   : isLight
                                     ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
                                     : "bg-slate-800 text-slate-300 hover:bg-slate-700"
@@ -4675,7 +4679,7 @@ export default function App() {
                     >
                       <h3
                         className={`font-bold text-base md:text-sm flex items-center gap-2.5 ${
-                          scanSubTab === "local" ? goodText : isLight ? "text-sky-700" : "text-sky-500"
+                          scanSubTab === "local" ? goodText : "text-info"
                         }`}
                       >
                         <FileText className="w-4 h-4" />
@@ -4724,7 +4728,7 @@ export default function App() {
                     >
                       <button
                         onClick={() => snapshotBaseline(scanSubTab)}
-                        className="inline-flex min-h-11 md:min-h-0 items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-400 text-xs font-semibold hover:bg-amber-500/25 transition-colors"
+                        className="inline-flex min-h-11 md:min-h-0 items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-warn text-xs font-semibold hover:bg-amber-500/25 transition-colors"
                         title={t("baselineHelp")}
                       >
                         <History className="w-3.5 h-3.5" />
@@ -4733,7 +4737,7 @@ export default function App() {
                       <span
                         className={`text-xs px-2.5 py-1.5 rounded-lg font-mono ${
                           currentChangedCount > 0
-                            ? "bg-red-500/15 text-red-400 border border-red-500/40"
+                            ? "bg-red-500/15 text-bad border border-red-500/40"
                             : isLight
                             ? "text-slate-500"
                             : "text-slate-500"
@@ -4799,7 +4803,7 @@ export default function App() {
                                   toggling edit mode never shifts a column. */}
                               <tr
                                 className={`font-bold text-center ${
-                                  isLight ? "bg-slate-200 text-slate-900" : "bg-slate-800 text-emerald-300"
+                                  isLight ? "bg-slate-200 text-slate-900" : "bg-slate-800 text-good"
                                 }`}
                               >
                                 <td
@@ -4890,7 +4894,7 @@ export default function App() {
                                       {rowWarnings.length > 0 && (
                                         <span
                                           title={rowWarnings.join(" · ")}
-                                          className="block mt-1 text-[10px] leading-tight font-sans font-semibold text-amber-500"
+                                          className="block mt-1 text-[10px] leading-tight font-sans font-semibold text-warn"
                                         >
                                           ⚠ {rowWarnings.length}
                                         </span>
@@ -4908,7 +4912,7 @@ export default function App() {
                                             title="နှိပ်ရင် ↑ ဤအသင်း (ပေါ်အသင်း) ဘက်သို့ ရောက်မည်"
                                             className={`shrink-0 w-6 h-6 rounded text-xs font-bold border ${
                                               isSet(m.homeHasArrow)
-                                                ? "bg-sky-500/25 border-sky-400 text-sky-300"
+                                                ? "bg-sky-500/25 border-sky-400 text-info"
                                                 : "border-dashed border-slate-600 text-slate-600 hover:text-slate-400"
                                             }`}
                                           >
@@ -4928,7 +4932,7 @@ export default function App() {
                                         <span className="inline-flex items-center gap-1 min-w-0">
                                           {isSet(m.homeHasArrow) && (
                                             <span
-                                              className="text-sky-400 font-bold leading-none shrink-0"
+                                              className="text-info font-bold leading-none shrink-0"
                                               title="ကြေးရှိသော အပေါ်အသင်း"
                                             >
                                               ↑
@@ -4939,7 +4943,7 @@ export default function App() {
                                       )}
                                       {m.nameCheck === "diff" && m.nameAltHome && (
                                         <span
-                                          className="block mt-0.5 text-[10px] leading-tight text-amber-500/90"
+                                          className="block mt-0.5 text-[10px] leading-tight text-warn/90"
                                           title={
                                             language === "mm"
                                               ? "ဒုတိယအကြိမ်ဖတ်တာ — ဒီစာလုံးနဲ့ မတူပါ"
@@ -4961,7 +4965,7 @@ export default function App() {
                                             title="နှိပ်ရင် ↑ ဤအသင်း (ပေါ်အသင်း) ဘက်သို့ ရောက်မည်"
                                             className={`shrink-0 w-6 h-6 rounded text-xs font-bold border ${
                                               isSet(m.awayHasArrow)
-                                                ? "bg-sky-500/25 border-sky-400 text-sky-300"
+                                                ? "bg-sky-500/25 border-sky-400 text-info"
                                                 : "border-dashed border-slate-600 text-slate-600 hover:text-slate-400"
                                             }`}
                                           >
@@ -4981,7 +4985,7 @@ export default function App() {
                                         <span className="inline-flex items-center gap-1 min-w-0">
                                           {isSet(m.awayHasArrow) && (
                                             <span
-                                              className="text-sky-400 font-bold leading-none shrink-0"
+                                              className="text-info font-bold leading-none shrink-0"
                                               title="ကြေးရှိသော အပေါ်အသင်း"
                                             >
                                               ↑
@@ -4992,7 +4996,7 @@ export default function App() {
                                       )}
                                       {m.nameCheck === "diff" && m.nameAltAway && (
                                         <span
-                                          className="block mt-0.5 text-[10px] leading-tight text-amber-500/90"
+                                          className="block mt-0.5 text-[10px] leading-tight text-warn/90"
                                           title={
                                             language === "mm"
                                               ? "ဒုတိယအကြိမ်ဖတ်တာ — ဒီစာလုံးနဲ့ မတူပါ"
@@ -5007,7 +5011,7 @@ export default function App() {
                                     <td
                                       className={`py-2.5 px-2 border border-slate-700/20 text-center font-mono whitespace-nowrap ${
                                         bodyChanged
-                                          ? "text-red-500"
+                                          ? "text-bad"
                                           : isLight
                                           ? "text-slate-900"
                                           : "text-slate-100"
@@ -5057,7 +5061,7 @@ export default function App() {
                                     <td
                                       className={`py-2.5 px-2 border border-slate-700/20 text-center font-mono whitespace-nowrap ${
                                         priceChanged
-                                          ? "text-red-500 font-bold"
+                                          ? "text-bad font-bold"
                                           : isLight
                                           ? "text-slate-900"
                                           : "text-slate-100"
@@ -5106,7 +5110,7 @@ export default function App() {
                                     {/* G ↑ — left-hand progress column, owned by the ↑ side */}
                                     <td
                                       className={`py-2.5 px-2 border border-slate-700/20 text-center font-mono whitespace-nowrap ${
-                                        goalUpChanged ? "text-red-500 font-bold" : isLight ? "text-slate-900" : "text-slate-100"
+                                        goalUpChanged ? "text-bad font-bold" : isLight ? "text-slate-900" : "text-slate-100"
                                       }`}
                                     >
                                       {isEditMode ? (
@@ -5154,7 +5158,7 @@ export default function App() {
                                     {/* G ↓ — far-right column: the Goal Under line (ဂိုးအောက်) */}
                                     <td
                                       className={`py-2.5 px-2 border border-slate-700/20 text-center font-mono whitespace-nowrap ${
-                                        goalDownChanged ? "text-red-500 font-bold" : isLight ? "text-slate-900" : "text-slate-100"
+                                        goalDownChanged ? "text-bad font-bold" : isLight ? "text-slate-900" : "text-slate-100"
                                       }`}
                                     >
                                       {isEditMode ? (
@@ -5209,7 +5213,7 @@ export default function App() {
                                       <td className="relative w-0 p-0 border-0">
                                         <button
                                           onClick={() => handleDeleteMatchRow(scanSubTab, globalIndex)}
-                                          className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-red-400 hover:bg-red-500/15"
+                                          className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-bad hover:bg-red-500/15"
                                           title="Delete row"
                                         >
                                           <Trash2 className="w-4 h-4" />
@@ -5236,7 +5240,7 @@ export default function App() {
                             className={`rounded-lg border px-3 py-2 text-center text-sm font-bold tracking-wide select-none ${
                               isLight
                                 ? "bg-slate-200 border-slate-300 text-slate-900"
-                                : "bg-slate-800 border-slate-700 text-emerald-300"
+                                : "bg-slate-800 border-slate-700 text-good"
                             }`}
                           >
                             {leagueName}
@@ -5276,13 +5280,13 @@ export default function App() {
                             const arrowButtonClass = (on: boolean) =>
                               `inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-sm font-bold border ${
                                 on
-                                  ? "bg-sky-500/25 border-sky-400 text-sky-300"
+                                  ? "bg-sky-500/25 border-sky-400 text-info"
                                   : "border-dashed border-slate-600 text-slate-600 hover:text-slate-400"
                               }`;
                             const warningBadge = rowWarnings.length > 0 && (
                               <span
                                 title={rowWarnings.join(" · ")}
-                                className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] leading-tight font-sans font-semibold text-amber-500"
+                                className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] leading-tight font-sans font-semibold text-warn"
                               >
                                 ⚠ {rowWarnings.length}
                               </span>
@@ -5329,7 +5333,7 @@ export default function App() {
                                       onClick={() => handleDeleteMatchRow(scanSubTab, globalIndex)}
                                       title="Delete row"
                                       aria-label="Delete row"
-                                      className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-red-400 hover:bg-red-500/15"
+                                      className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-bad hover:bg-red-500/15"
                                     >
                                       <Trash2 className="w-4 h-4" />
                                     </button>
@@ -5337,7 +5341,7 @@ export default function App() {
                                 </div>
 
                                 {rowWarnings.length > 0 && (
-                                  <p className="text-xs md:text-[11px] leading-snug text-amber-500">{rowWarnings.join(" · ")}</p>
+                                  <p className="text-xs md:text-[11px] leading-snug text-warn">{rowWarnings.join(" · ")}</p>
                                 )}
 
                                 {/* Home / Away teams */}
@@ -5364,7 +5368,7 @@ export default function App() {
                                         />
                                       </div>
                                       {m.nameCheck === "diff" && m.nameAltHome && (
-                                        <p className="pl-[52px] text-[11px] leading-tight text-amber-500/90">
+                                        <p className="pl-[52px] text-[11px] leading-tight text-warn/90">
                                           2nd: {m.nameAltHome}
                                         </p>
                                       )}
@@ -5388,7 +5392,7 @@ export default function App() {
                                         />
                                       </div>
                                       {m.nameCheck === "diff" && m.nameAltAway && (
-                                        <p className="pl-[52px] text-[11px] leading-tight text-amber-500/90">
+                                        <p className="pl-[52px] text-[11px] leading-tight text-warn/90">
                                           2nd: {m.nameAltAway}
                                         </p>
                                       )}
@@ -5399,7 +5403,7 @@ export default function App() {
                                         <span
                                           title={isSet(m.homeHasArrow) ? "ကြေးရှိသော အပေါ်အသင်း" : undefined}
                                           className={`w-4 shrink-0 text-center text-sm font-bold leading-none ${
-                                            isSet(m.homeHasArrow) ? "text-sky-400" : "opacity-0"
+                                            isSet(m.homeHasArrow) ? "text-info" : "opacity-0"
                                           }`}
                                         >
                                           ↑
@@ -5414,7 +5418,7 @@ export default function App() {
                                       </div>
                                       {m.nameCheck === "diff" && m.nameAltHome && (
                                         <span
-                                          className="block pl-6 text-[11px] leading-tight text-amber-500/90"
+                                          className="block pl-6 text-[11px] leading-tight text-warn/90"
                                           title={
                                             language === "mm"
                                               ? "ဒုတိယအကြိမ်ဖတ်တာ — ဒီစာလုံးနဲ့ မတူပါ"
@@ -5428,7 +5432,7 @@ export default function App() {
                                         <span
                                           title={isSet(m.awayHasArrow) ? "ကြေးရှိသော အပေါ်အသင်း" : undefined}
                                           className={`w-4 shrink-0 text-center text-sm font-bold leading-none ${
-                                            isSet(m.awayHasArrow) ? "text-sky-400" : "opacity-0"
+                                            isSet(m.awayHasArrow) ? "text-info" : "opacity-0"
                                           }`}
                                         >
                                           ↑
@@ -5443,7 +5447,7 @@ export default function App() {
                                       </div>
                                       {m.nameCheck === "diff" && m.nameAltAway && (
                                         <span
-                                          className="block pl-6 text-[11px] leading-tight text-amber-500/90"
+                                          className="block pl-6 text-[11px] leading-tight text-warn/90"
                                           title={
                                             language === "mm"
                                               ? "ဒုတိယအကြိမ်ဖတ်တာ — ဒီစာလုံးနဲ့ မတူပါ"
@@ -5484,7 +5488,7 @@ export default function App() {
                                         />
                                       </div>
                                     ) : bodyChanged ? (
-                                      <div className="mt-1 flex items-baseline justify-center gap-1.5 font-mono text-red-500">
+                                      <div className="mt-1 flex items-baseline justify-center gap-1.5 font-mono text-bad">
                                         <span className="text-xs line-through opacity-50">{m.prevHandicap}</span>
                                         <span className="text-sm">{m.handicap}</span>
                                       </div>
@@ -5520,7 +5524,7 @@ export default function App() {
                                         />
                                       </div>
                                     ) : priceChanged ? (
-                                      <div className="mt-1 flex items-baseline justify-center gap-1.5 font-mono text-red-500 font-bold">
+                                      <div className="mt-1 flex items-baseline justify-center gap-1.5 font-mono text-bad font-bold">
                                         <span className="text-xs line-through opacity-50 font-normal">{m.prevAwayOdds}</span>
                                         <span className="text-sm">{m.awayOdds}</span>
                                       </div>
@@ -5556,7 +5560,7 @@ export default function App() {
                                         />
                                       </div>
                                     ) : goalUpChanged ? (
-                                      <div className="mt-1 flex items-baseline justify-center gap-1.5 font-mono text-red-500 font-bold">
+                                      <div className="mt-1 flex items-baseline justify-center gap-1.5 font-mono text-bad font-bold">
                                         <span className="text-xs line-through opacity-50 font-normal">{m.prevGoalLine}</span>
                                         <span className="text-sm">{m.goalLine}</span>
                                       </div>
@@ -5592,7 +5596,7 @@ export default function App() {
                                         />
                                       </div>
                                     ) : goalDownChanged ? (
-                                      <div className="mt-1 flex items-baseline justify-center gap-1.5 font-mono text-red-500 font-bold">
+                                      <div className="mt-1 flex items-baseline justify-center gap-1.5 font-mono text-bad font-bold">
                                         <span className="text-xs line-through opacity-50 font-normal">{m.prevGoalDown}</span>
                                         <span className="text-sm">{m.goalDown}</span>
                                       </div>
@@ -5616,7 +5620,7 @@ export default function App() {
                     <button
                       onClick={handleCompareScanned}
                       disabled={compareLoading}
-                      className="px-10 py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 font-bold text-sm shadow-xl shadow-emerald-500/20 hover:from-emerald-400 hover:to-teal-400 transition disabled:opacity-50 flex items-center gap-3 cursor-pointer"
+                      className="px-10 py-4 rounded-2xl bg-fill text-on-fill font-bold text-sm shadow-xl shadow-emerald-500/20 hover:opacity-90 transition disabled:opacity-50 flex items-center gap-3 cursor-pointer"
                     >
                       {compareLoading ? (
                         <>
@@ -5668,8 +5672,8 @@ export default function App() {
                         onClick={handleCopyComparisonSummary}
                         className={`min-h-11 md:min-h-0 px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 transition ${
                           isLight
-                            ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
-                            : "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30"
+                            ? "bg-emerald-100 text-good hover:bg-emerald-200"
+                            : "bg-fill/15 text-good hover:bg-fill/25 border border-emerald-500/30"
                         }`}
                       >
                         {copiedSummary ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
@@ -5742,7 +5746,7 @@ export default function App() {
                         onClick={() => setComparisonFilter("all")}
                         className={`inline-flex min-h-11 md:min-h-0 items-center justify-center px-3.5 py-2 rounded-xl font-medium transition ${
                           comparisonFilter === "all"
-                            ? "bg-emerald-500 text-slate-950 font-bold"
+                            ? "bg-fill text-on-fill font-bold"
                             : isLight
                             ? "bg-slate-100 text-slate-700 hover:bg-slate-200"
                             : "bg-slate-800 text-slate-200 hover:bg-slate-700"
@@ -5767,7 +5771,7 @@ export default function App() {
                         onClick={() => setComparisonFilter("matched")}
                         className={`inline-flex min-h-11 md:min-h-0 items-center justify-center px-3.5 py-2 rounded-xl font-medium transition ${
                           comparisonFilter === "matched"
-                            ? "bg-teal-500 text-slate-950 font-bold"
+                            ? "bg-fill text-on-fill font-bold"
                             : isLight
                             ? "bg-slate-100 text-slate-700 hover:bg-slate-200"
                             : "bg-slate-800 text-slate-200 hover:bg-slate-700"
@@ -5792,8 +5796,8 @@ export default function App() {
                             >
                               <th className="py-4 px-4">{language === "mm" ? "အချိန်" : "Time"}</th>
                               <th className="py-4 px-4">{language === "mm" ? "ပွဲစဉ် (Teams)" : "Match (Teams)"}</th>
-                              <th className={`py-4 px-4 bg-emerald-500/10 ${goodText}`}>Local Baseline</th>
-                              <th className="py-4 px-4 bg-sky-500/10 text-sky-500">Online Website</th>
+                              <th className={`py-4 px-4 bg-fill/10 ${goodText}`}>Local Baseline</th>
+                              <th className="py-4 px-4 bg-sky-500/10 text-info">Online Website</th>
                               <th className="py-4 px-4">{language === "mm" ? "အခြေအနေ" : "Status"}</th>
                               <th className="py-4 px-4">{language === "mm" ? "သုံးသပ်ချက်" : "Analysis"}</th>
                             </tr>
@@ -5816,7 +5820,7 @@ export default function App() {
                                   <td className={`py-4 px-4 font-bold ${isLight ? "text-slate-900" : "text-slate-100"}`}>
                                     {m.homeTeam} vs {m.awayTeam}
                                   </td>
-                                  <td className="py-4 px-4 bg-emerald-500/5 font-mono">
+                                  <td className="py-4 px-4 bg-fill/5 font-mono">
                                     <span className={`font-bold ${goodText}`}>Body: {m.local?.handicap || "-"}</span>
                                     <span className={`block text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}>
                                       အိမ် {m.local?.homeOdds || m.local?.handicap || "-"} / ဧည့် {m.local?.awayOdds || "-"}
@@ -5828,7 +5832,7 @@ export default function App() {
                                     )}
                                   </td>
                                   <td className="py-4 px-4 bg-sky-500/5 font-mono">
-                                    <span className="font-bold text-sky-500">Body: {m.online?.handicap || "-"}</span>
+                                    <span className="font-bold text-info">Body: {m.online?.handicap || "-"}</span>
                                     <span className={`block text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}>
                                       အိမ် {m.online?.homeOdds || "-"} / ဧည့် {m.online?.awayOdds || "-"}
                                     </span>
@@ -5861,7 +5865,7 @@ export default function App() {
                                       return (
                                         <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
                                           {badges.map((badge, bIdx) => (
-                                            <span key={bIdx} title={badge.sub || undefined} className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-mono font-bold border ${badge.tone === "online" ? (isLight ? "bg-sky-50 text-sky-700 border-sky-200" : "bg-sky-500/15 text-sky-300 border-sky-500/30") : badge.tone === "local" ? (isLight ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30") : badge.tone === "flip" ? (isLight ? "bg-red-50 text-red-700 border-red-200" : "bg-red-500/15 text-red-300 border-red-500/30") : (isLight ? "bg-slate-100 text-slate-600 border-slate-200" : "bg-slate-800 text-slate-300 border-slate-700")}`}>
+                                            <span key={bIdx} title={badge.sub || undefined} className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-mono font-bold border ${badge.tone === "online" ? (isLight ? "bg-sky-50 text-info-ink border-sky-200" : "bg-sky-500/15 text-info border-sky-500/30") : badge.tone === "local" ? (isLight ? "bg-emerald-50 text-good-ink border-emerald-200" : "bg-fill/15 text-good border-emerald-500/30") : badge.tone === "flip" ? (isLight ? "bg-red-50 text-bad border-red-200" : "bg-red-500/15 text-bad border-red-500/30") : (isLight ? "bg-slate-100 text-slate-600 border-slate-200" : "bg-slate-800 text-slate-300 border-slate-700")}`}>
                                               <span className="font-sans font-semibold">{badge.label}</span>
                                               <span>{badge.value}</span>
                                               {badge.sub && <span className="opacity-70 font-normal text-[11px]">({badge.sub})</span>}
@@ -5912,18 +5916,18 @@ export default function App() {
                             </div>
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
-                            <div className={`rounded-lg p-3 ${isLight ? "bg-emerald-50 border border-emerald-200" : "bg-emerald-500/10 border border-emerald-500/30"}`}>
-                              <div className={`text-xs font-semibold uppercase tracking-wide mb-2 ${isLight ? "text-emerald-700" : "text-emerald-400"}`}>Local Baseline</div>
+                            <div className={`rounded-lg p-3 ${isLight ? "bg-emerald-50 border border-emerald-200" : "bg-fill/10 border border-emerald-500/30"}`}>
+                              <div className={`text-xs font-semibold uppercase tracking-wide mb-2 ${"text-good"}`}>Local Baseline</div>
                               <div className="space-y-1 text-sm">
                                 <div className="flex items-center justify-between"><span className={`font-bold ${goodText}`}>Body:</span><span className={`font-mono ${isLight ? "text-slate-900" : "text-slate-100"}`}>{m.local?.handicap || "-"}</span></div>
                                 <div className={`text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}>အိမ် {m.local?.homeOdds || m.local?.handicap || "-"} / ဧည့် {m.local?.awayOdds || "-"}</div>
                                 {(m.local?.goalLine || m.local?.goalDown) && <div className={`text-xs mt-1 ${warnText}`}>G ↑: {m.local?.goalLine || "-"} / G ↓: {m.local?.goalDown || "-"}</div>}
                               </div>
                             </div>
-                            <div className={`rounded-lg p-3 ${isLight ? "bg-sky-50 border border-sky-200" : "bg-sky-500/10 border border-sky-500/30"}`}>
-                              <div className={`text-xs font-semibold uppercase tracking-wide mb-2 ${isLight ? "text-sky-700" : "text-sky-400"}`}>Online Website</div>
+                            <div className={`rounded-lg p-3 ${isLight ? "bg-slate-100 border border-slate-200" : "bg-sky-500/10 border border-sky-500/30"}`}>
+                              <div className={`text-xs font-semibold uppercase tracking-wide mb-2 ${"text-info"}`}>Online Website</div>
                               <div className="space-y-1 text-sm">
-                                <div className="flex items-center justify-between"><span className="font-bold text-sky-500">Body:</span><span className={`font-mono ${isLight ? "text-slate-900" : "text-slate-100"}`}>{m.online?.handicap || "-"}</span></div>
+                                <div className="flex items-center justify-between"><span className="font-bold text-info">Body:</span><span className={`font-mono ${isLight ? "text-slate-900" : "text-slate-100"}`}>{m.online?.handicap || "-"}</span></div>
                                 <div className={`text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}>အိမ် {m.online?.homeOdds || "-"} / ဧည့် {m.online?.awayOdds || "-"}</div>
                                 {(m.online?.goalLine || m.online?.goalDown || m.online?.overOdds || m.online?.underOdds) && <div className={`text-xs mt-1 ${warnText}`}>G: {m.online?.goalLine || "-"}{(m.online?.overOdds || m.online?.underOdds) && ` (↑${m.online?.overOdds || "-"} / ↓${m.online?.underOdds || "-"})`}</div>}
                               </div>
@@ -5937,7 +5941,7 @@ export default function App() {
                               return (
                                 <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
                                   {badges.map((badge, bIdx) => (
-                                    <span key={bIdx} title={badge.sub || undefined} className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-mono font-bold border ${badge.tone === "online" ? (isLight ? "bg-sky-50 text-sky-700 border-sky-200" : "bg-sky-500/15 text-sky-300 border-sky-500/30") : badge.tone === "local" ? (isLight ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30") : badge.tone === "flip" ? (isLight ? "bg-red-50 text-red-700 border-red-200" : "bg-red-500/15 text-red-300 border-red-500/30") : (isLight ? "bg-slate-100 text-slate-600 border-slate-200" : "bg-slate-800 text-slate-300 border-slate-700")}`}>
+                                    <span key={bIdx} title={badge.sub || undefined} className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-mono font-bold border ${badge.tone === "online" ? (isLight ? "bg-sky-50 text-info-ink border-sky-200" : "bg-sky-500/15 text-info border-sky-500/30") : badge.tone === "local" ? (isLight ? "bg-emerald-50 text-good-ink border-emerald-200" : "bg-fill/15 text-good border-emerald-500/30") : badge.tone === "flip" ? (isLight ? "bg-red-50 text-bad border-red-200" : "bg-red-500/15 text-bad border-red-500/30") : (isLight ? "bg-slate-100 text-slate-600 border-slate-200" : "bg-slate-800 text-slate-300 border-slate-700")}`}>
                                       <span className="font-sans font-semibold">{badge.label}</span>
                                       <span>{badge.value}</span>
                                       {badge.sub && <span className="opacity-70 font-normal text-[11px]">({badge.sub})</span>}
@@ -5996,7 +6000,7 @@ export default function App() {
                     className={`h-btn px-btn-x rounded-btn text-sm transition flex items-center gap-2 font-semibold ${
                       isLight
                         ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
-                        : "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30"
+                        : "bg-fill/15 text-good hover:bg-fill/25 border border-emerald-500/30"
                     }`}
                   >
                     <Upload className="w-4 h-4" />
@@ -6005,7 +6009,7 @@ export default function App() {
                   {history.length > 0 && (
                     <button
                       onClick={clearHistory}
-                      className="h-btn px-btn-x rounded-btn bg-red-500/10 text-red-500 text-sm hover:bg-red-500/20 transition flex items-center gap-2 font-bold"
+                      className="h-btn px-btn-x rounded-btn bg-red-500/10 text-bad text-sm hover:bg-red-500/20 transition flex items-center gap-2 font-bold"
                     >
                       <Trash2 className="w-4 h-4" />
                       {t("clearHistory")}
@@ -6032,8 +6036,8 @@ export default function App() {
                     onClick={() => setHistoryQuery("")}
                     className={`inline-flex min-h-11 md:min-h-0 shrink-0 items-center justify-center rounded-md px-2.5 py-1 text-xs font-bold transition ${
                       isLight
-                        ? "text-emerald-700 hover:bg-emerald-50"
-                        : "text-emerald-400 hover:bg-emerald-500/10"
+                        ? "text-good hover:bg-emerald-50"
+                        : "text-good hover:bg-fill/10"
                     }`}
                   >
                     {language === "mm" ? "ရှင်းမည်" : "Clear"}
@@ -6087,7 +6091,7 @@ export default function App() {
                             setOnlineScanned(h.onlineScanned || []);
                             setActiveTab("compare");
                           }}
-                          className={`inline-flex min-h-11 md:min-h-0 items-center justify-center px-4 py-2 rounded-xl ${isLight ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100" : "bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20"} text-sm font-medium`}
+                          className={`inline-flex min-h-11 md:min-h-0 items-center justify-center px-4 py-2 rounded-xl ${isLight ? "bg-emerald-50 text-good hover:bg-emerald-100" : "bg-fill/10 text-good hover:bg-fill/20"} text-sm font-medium`}
                         >
                           {t("viewTable")}
                         </button>
@@ -6120,7 +6124,7 @@ export default function App() {
                       className={`hidden md:inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
                         isLight
                           ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                          : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                          : "border-emerald-500/30 bg-fill/10 text-good"
                       }`}
                     >
                       <span className="max-w-[160px] truncate font-medium">
@@ -6140,7 +6144,7 @@ export default function App() {
                     type="button"
                     onClick={() => void syncTeamNames(true)}
                     disabled={registryLoading}
-                    className="flex min-h-11 md:min-h-0 items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition disabled:opacity-60 disabled:cursor-wait"
+                    className="flex min-h-11 md:min-h-0 items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-bold bg-fill text-on-fill hover:opacity-90 transition disabled:opacity-60 disabled:cursor-wait"
                   >
                     <RefreshCw className={`w-4 h-4 ${registryLoading ? "animate-spin" : ""}`} />
                     {registryLoading
@@ -6161,7 +6165,7 @@ export default function App() {
               >
                 <div>
                   <h3 className={`text-base md:text-sm font-bold flex items-center gap-2 ${isLight ? "text-slate-900" : "text-white"}`}>
-                    <Sparkles className="w-4 h-4 text-emerald-500" />
+                    <Sparkles className="w-4 h-4 text-good" />
                     {language === "mm" ? "AI ဖြင့် အသင်းစာရင်း ပြုစုရန်" : "Build a team list with AI"}
                   </h3>
                   <p className={`mt-1 text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>
@@ -6169,7 +6173,7 @@ export default function App() {
                       ? "AI က မြန်မာအမည်၊ အင်္ဂလိပ်အမည်နှင့် အခြားအမည်များကို အကြံပြုမည်။ သင်စစ်ဆေးပြင်ဆင်ပြီး အတည်ပြုမှသာ Google Sheet ထဲ သိမ်းမည်။"
                       : "AI suggests Burmese, English, and alternate names. Nothing is saved until you review, edit, and approve the list."}
                   </p>
-                  <p className={`mt-1 text-[11px] ${isLight ? "text-amber-700" : "text-amber-400"}`}>
+                  <p className={`mt-1 text-[11px] ${"text-warn"}`}>
                     {language === "mm"
                       ? "Sheet ထဲ သိမ်းထားသောအမည်များကို ပွဲဖတ်စနစ်တွင် သုံးရန် team-names.json ထဲသို့ သီးခြားထည့်သွင်းပြီး ထုတ်ဝေရမည်။"
                       : "Saving to the sheet does not update the matcher until the validated JSON registry is updated and deployed."}
@@ -6239,7 +6243,7 @@ export default function App() {
                                     onClick={() => { setTeamListSeason(season); setTeamSeasonMenuOpen(false); setTeamSaveMessage(null); }}
                                     className={`flex min-h-11 md:min-h-0 w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-sm tabular-nums ${
                                       active
-                                        ? isLight ? "bg-emerald-50 text-emerald-700 font-semibold" : "bg-emerald-500/15 text-emerald-300 font-semibold"
+                                        ? isLight ? "bg-emerald-50 text-good font-semibold" : "bg-fill/15 text-good font-semibold"
                                         : isLight ? "text-slate-700 hover:bg-slate-100" : "text-slate-200 hover:bg-slate-800"
                                     }`}
                                   >
@@ -6262,7 +6266,7 @@ export default function App() {
                     type="button"
                     onClick={() => { setTeamGenerationError(null); void generateTeamSuggestions(); }}
                     disabled={teamGenerationLoading || !teamListLeague.trim()}
-                    className="flex min-h-11 md:min-h-0 items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition disabled:opacity-50 disabled:cursor-wait"
+                    className="flex min-h-11 md:min-h-0 items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold bg-fill text-on-fill hover:opacity-90 transition disabled:opacity-50 disabled:cursor-wait"
                   >
                     <Sparkles className={`w-4 h-4 ${teamGenerationLoading ? "animate-pulse" : ""}`} />
                     {teamGenerationLoading
@@ -6272,7 +6276,7 @@ export default function App() {
                 </div>
 
                 {teamGenerationError && (
-                  <div className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "bg-red-50 border-red-200 text-red-700" : "bg-red-500/10 border-red-500/30 text-red-300"}`}>
+                  <div className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "bg-red-50 border-red-200 text-bad" : "bg-red-500/10 border-red-500/30 text-bad"}`}>
                     <p>{teamGenerationError}</p>
                     {teamProviderInfo?.serverOpenRouterConfigured && (
                       <button
@@ -6286,7 +6290,7 @@ export default function App() {
                   </div>
                 )}
                 {teamSaveError && !teamSaveDialogOpen && (
-                  <p className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "bg-red-50 border-red-200 text-red-700" : "bg-red-500/10 border-red-500/30 text-red-300"}`}>
+                  <p className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "bg-red-50 border-red-200 text-bad" : "bg-red-500/10 border-red-500/30 text-bad"}`}>
                     {teamSaveError}
                   </p>
                 )}
@@ -6295,7 +6299,7 @@ export default function App() {
                     className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs border ${
                       isLight
                         ? "bg-emerald-50 border-emerald-200 text-emerald-800"
-                        : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                        : "bg-fill/10 border-emerald-500/30 text-good"
                     }`}
                   >
                     <span>{teamSaveMessage}</span>
@@ -6385,7 +6389,7 @@ export default function App() {
                                 onClick={() => { setTeamSaveMessage(null); setTeamSuggestions((current) => current.filter((_, itemIndex) => itemIndex !== index)); }}
                                 aria-label={language === "mm" ? "အသင်းကို ဖယ်ရှားရန်" : "Remove team"}
                                 className={`mt-1 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md p-1.5 opacity-50 transition md:h-auto md:w-auto hover:opacity-100 group-hover:opacity-100 ${
-                                  isLight ? "text-slate-400 hover:bg-red-50 hover:text-red-600" : "text-slate-500 hover:bg-red-500/10 hover:text-red-400"
+                                  isLight ? "text-slate-400 hover:bg-red-50 hover:text-bad" : "text-slate-500 hover:bg-red-500/10 hover:text-bad"
                                 }`}
                               >
                                 <X className="w-3.5 h-3.5" />
@@ -6400,7 +6404,7 @@ export default function App() {
                                 <span
                                   key={alias}
                                   className={`inline-flex items-center gap-1 rounded-full px-2 max-md:py-1 text-xs ${
-                                    isLight ? "bg-amber-50 text-amber-800" : "bg-amber-500/10 text-amber-300"
+                                    isLight ? "bg-amber-50 text-amber-800" : "bg-amber-500/10 text-warn"
                                   }`}
                                 >
                                   {alias}
@@ -6427,7 +6431,7 @@ export default function App() {
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className={`text-[11px] max-w-xl ${isLight ? "text-amber-700" : "text-amber-400"}`}>
+                      <p className={`text-[11px] max-w-xl ${"text-warn"}`}>
                         {language === "mm"
                           ? "AI အမည်များ မှားနိုင်သည်။ မန်ယူ၊ မန်စီးတီးကဲ့သို့ ခေါ်ဝေါ်မှုကို အသင်းတစ်ခုစီ၏ “အခြားအမည်” နေရာတွင် + နှိပ်ပြီး ထည့်ပါ — စကန်ဖတ်ရာတွင် အဲဒီအမည်များပါ ကိုက်ညီစေမည်။"
                           : "AI can be wrong. Add nicknames such as Man Utd or Man City under each team's “Also” line with + — scans will then match those spellings too."}
@@ -6524,7 +6528,7 @@ export default function App() {
                               className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
                                 isLight
                                   ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
-                                  : "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                                  : "border-emerald-500/30 bg-fill/10 text-good"
                               }`}
                             >
                               <div className="min-w-0">
@@ -6616,7 +6620,7 @@ export default function App() {
                               : "Your server writes it for you — no key to type."}
                           </p>
                         ) : (
-                          <p className={`text-xs ${isLight ? "text-amber-700" : "text-amber-400"}`}>
+                          <p className={`text-xs ${"text-warn"}`}>
                             {language === "mm"
                               ? "ဒီသော့က AI key မဟုတ်ပါ။ ဆာဗာ၏ TEAM_SHEETS_WRITE_TOKEN နှင့် Apps Script Script Properties ထဲက တူညီသောတန်ဖိုးကို ရိုက်ထည့်ပါ။ သော့မထည့်ဘဲ သိမ်းချင်ရင် အောက်က “သော့မပါဘဲ သိမ်းမည်” ကို ရွေးပါ။"
                               : "This is not your AI key. Type the same value as the server's TEAM_SHEETS_WRITE_TOKEN and the Apps Script Script Property. To save without a key, choose “Save without a key” below."}
@@ -6675,7 +6679,7 @@ export default function App() {
                               ))}
                             </div>
                             {effectiveTeamSaveMode === "open" ? (
-                              <p className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "border-amber-300 bg-amber-50 text-amber-800" : "border-amber-500/30 bg-amber-500/10 text-amber-300"}`}>
+                              <p className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "border-amber-300 bg-amber-50 text-amber-800" : "border-amber-500/30 bg-amber-500/10 text-warn"}`}>
                                 {language === "mm"
                                   ? "သော့မပါဘဲ သိမ်းလျှင် သင့် Web App လိပ်စာကို သိသူတိုင်း ဒီ Sheet ထဲ အသင်းစာရင်း ရေးနိုင်ပါမည်။ ကိုယ်ပိုင်စက်/ကိုယ်ပိုင် Sheet အတွက်သာ သုံးပါ။"
                                   : "Without a key, anyone who knows your Web App URL can write team names into this sheet. Use this only on your own machine and your own sheet."}
@@ -6700,14 +6704,14 @@ export default function App() {
                       </>
                     )}
 
-                    {teamSaveError && <p className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "bg-red-50 border-red-200 text-red-700" : "bg-red-500/10 border-red-500/30 text-red-300"}`}>{teamSaveError}</p>}
+                    {teamSaveError && <p className={`rounded-xl px-3 py-2 text-xs border ${isLight ? "bg-red-50 border-red-200 text-bad" : "bg-red-500/10 border-red-500/30 text-bad"}`}>{teamSaveError}</p>}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <button
                         type="button"
                         onClick={() => void handleCopyTeamSuggestionsCsv()}
                         className={`inline-flex min-h-11 md:min-h-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold border ${isLight ? "border-slate-300 text-slate-700 hover:bg-slate-100" : "border-slate-700 text-slate-200 hover:bg-slate-800"}`}
                       >
-                        {copiedSheetCsv ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedSheetCsv ? <Check className="w-3.5 h-3.5 text-good" /> : <Copy className="w-3.5 h-3.5" />}
                         {copiedSheetCsv
                           ? language === "mm" ? "CSV ကူးပြီး" : "CSV copied"
                           : language === "mm" ? "CSV ကူးယူရန်" : "Copy CSV"}
@@ -6801,14 +6805,14 @@ export default function App() {
                     </span>
                   )}
                   {registryMeta.source === "bundled" && (
-                    <span className={`text-[11px] ${isLight ? "text-amber-700" : "text-amber-400"}`}>
+                    <span className={`text-[11px] ${"text-warn"}`}>
                       {language === "mm" ? "bundled snapshot" : "bundled snapshot"}
                     </span>
                   )}
                 </div>
 
                 {registryMeta.warnings.length > 0 && (
-                  <div className={`text-xs space-y-1 ${isLight ? "text-amber-800" : "text-amber-400"}`}>
+                  <div className={`text-xs space-y-1 ${isLight ? "text-amber-800" : "text-warn"}`}>
                     {registryMeta.warnings.map((warning) => (
                       <p key={warning}>{warning}</p>
                     ))}
@@ -6819,8 +6823,8 @@ export default function App() {
                   <div
                     className={`rounded-xl border p-3 text-xs space-y-1 ${
                       isLight
-                        ? "border-red-200 bg-red-50 text-red-700"
-                        : "border-red-500/30 bg-red-500/10 text-red-300"
+                        ? "border-red-200 bg-red-50 text-bad"
+                        : "border-red-500/30 bg-red-500/10 text-bad"
                     }`}
                   >
                     <p className="font-bold">
@@ -6990,7 +6994,7 @@ export default function App() {
                     title={language === "mm" ? "စာရင်းပုံစံ" : "List view"}
                     className={`flex min-h-11 md:min-h-0 items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
                       teamViewMode === "list"
-                        ? "bg-emerald-500 text-slate-950"
+                        ? "bg-fill text-on-fill"
                         : isLight
                         ? "text-slate-600 hover:bg-slate-100"
                         : "text-slate-300 hover:bg-slate-800"
@@ -7005,7 +7009,7 @@ export default function App() {
                     title={language === "mm" ? "ဇယားကွက်ပုံစံ" : "Grid view"}
                     className={`flex min-h-11 md:min-h-0 items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
                       teamViewMode === "grid"
-                        ? "bg-emerald-500 text-slate-950"
+                        ? "bg-fill text-on-fill"
                         : isLight
                         ? "text-slate-600 hover:bg-slate-100"
                         : "text-slate-300 hover:bg-slate-800"
@@ -7039,7 +7043,7 @@ export default function App() {
                           type="button"
                           onClick={() => setActiveTeamLeague(group.league)}
                           className={`inline-flex min-h-11 md:min-h-0 items-center gap-1 px-1 text-xs font-medium transition ${
-                            isLight ? "text-emerald-700 hover:text-emerald-900" : "text-emerald-400 hover:text-emerald-300"
+                            isLight ? "text-good hover:text-emerald-900" : "text-good hover:text-good"
                           }`}
                         >
                           {language === "mm" ? "အားလုံး ဖွင့်" : "Open all"}
@@ -7270,7 +7274,7 @@ export default function App() {
                         }}
                         className={`p-3.5 rounded-xl border text-sm font-semibold flex items-center justify-center gap-2.5 transition ${
                           draftApiProvider === "gemini"
-                            ? isLight ? "bg-emerald-50 border-emerald-400 text-emerald-700" : "bg-emerald-500/15 border-emerald-500 text-emerald-500"
+                            ? isLight ? "bg-emerald-50 border-emerald-400 text-good" : "bg-fill/15 border-emerald-500 text-good"
                             : isLight
                             ? "bg-slate-100 border-slate-200 text-slate-700"
                             : "bg-slate-800 border-slate-700 text-slate-300"
@@ -7287,7 +7291,7 @@ export default function App() {
                         }}
                         className={`p-3.5 rounded-xl border text-sm font-semibold flex items-center justify-center gap-2.5 transition ${
                           draftApiProvider === "openrouter"
-                            ? isLight ? "bg-emerald-50 border-emerald-400 text-emerald-700" : "bg-emerald-500/15 border-emerald-500 text-emerald-500"
+                            ? isLight ? "bg-emerald-50 border-emerald-400 text-good" : "bg-fill/15 border-emerald-500 text-good"
                             : isLight
                             ? "bg-slate-100 border-slate-200 text-slate-700"
                             : "bg-slate-800 border-slate-700 text-slate-300"
@@ -7360,8 +7364,8 @@ export default function App() {
                             className={`text-[11px] font-mono px-2 py-0.5 rounded-full border ${
                               openRouterConnections.length > 0
                                 ? isLight
-                                  ? "bg-emerald-50 text-emerald-700 border-emerald-300"
-                                  : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+                                  ? "bg-emerald-50 text-good-ink border-emerald-300"
+                                  : "bg-fill/15 text-good border-emerald-500/30"
                                 : isLight
                                 ? "bg-slate-100 text-slate-500 border-slate-200"
                                 : "bg-slate-900 text-slate-400 border-slate-700"
@@ -7395,7 +7399,7 @@ export default function App() {
                                   connectionForm?.id === connection.id
                                     ? isLight
                                       ? "border-emerald-400 bg-emerald-50/60"
-                                      : "border-emerald-500/60 bg-emerald-500/5"
+                                      : "border-emerald-500/60 bg-fill/5"
                                     : isLight
                                     ? "border-slate-200 bg-slate-50"
                                     : "border-slate-800 bg-slate-950/40"
@@ -7459,8 +7463,8 @@ export default function App() {
                                       aria-label={language === "mm" ? "ဖျက်ရန်" : "Remove connection"}
                                       className={`inline-flex h-10 w-10 items-center justify-center rounded-lg p-1.5 transition md:h-auto md:w-auto ${
                                         isLight
-                                          ? "text-red-500 hover:bg-red-50"
-                                          : "text-red-400 hover:bg-red-500/10"
+                                          ? "text-bad hover:bg-red-50"
+                                          : "text-bad hover:bg-red-500/10"
                                       }`}
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
@@ -7478,8 +7482,8 @@ export default function App() {
                             onClick={openNewConnectionForm}
                             className={`mt-2.5 h-btn px-btn-x rounded-btn text-sm font-semibold flex items-center gap-2 transition ${
                               isLight
-                                ? "bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100"
-                                : "bg-emerald-500/10 text-emerald-400 border border-emerald-500/40 hover:bg-emerald-500/20"
+                                ? "bg-emerald-50 text-good border border-emerald-300 hover:bg-emerald-100"
+                                : "bg-fill/10 text-good border border-emerald-500/40 hover:bg-fill/20"
                             }`}
                           >
                             <Plus className="w-4 h-4" />
@@ -7516,7 +7520,7 @@ export default function App() {
                           className={`space-y-3 rounded-xl border p-3.5 ${
                             isLight
                               ? "border-emerald-300 bg-emerald-50/40"
-                              : "border-emerald-500/40 bg-emerald-500/5"
+                              : "border-emerald-500/40 bg-fill/5"
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
@@ -7752,7 +7756,7 @@ export default function App() {
                                       onClick={() => setModelVisionOnly(false)}
                                       className={`inline-flex min-h-11 md:min-h-0 items-center px-2.5 py-1 rounded-md transition ${
                                         !modelVisionOnly
-                                          ? "bg-emerald-500 text-slate-950"
+                                          ? "bg-fill text-on-fill"
                                           : isLight
                                           ? "text-slate-600 hover:text-slate-900"
                                           : "text-slate-400 hover:text-slate-200"
@@ -7765,7 +7769,7 @@ export default function App() {
                                       onClick={() => setModelVisionOnly(true)}
                                       className={`inline-flex min-h-11 md:min-h-0 items-center px-2.5 py-1 rounded-md transition ${
                                         modelVisionOnly
-                                          ? "bg-sky-500 text-slate-950"
+                                          ? "bg-info-fill text-on-info-fill"
                                           : isLight
                                           ? "text-slate-600 hover:text-slate-900"
                                           : "text-slate-400 hover:text-slate-200"
@@ -7803,7 +7807,7 @@ export default function App() {
                                             selected
                                               ? isLight
                                                 ? "bg-emerald-100 text-emerald-800"
-                                                : "bg-emerald-500/15 text-emerald-300"
+                                                : "bg-fill/15 text-good"
                                               : isLight
                                               ? "text-slate-700 hover:bg-slate-200"
                                               : "text-slate-300 hover:bg-slate-800"
@@ -7811,7 +7815,7 @@ export default function App() {
                                         >
                                           <span className="truncate">{m.id}</span>
                                           {m.vision && (
-                                            <span className="shrink-0 text-xs font-sans px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-500">
+                                            <span className="shrink-0 text-xs font-sans px-1.5 py-0.5 rounded bg-sky-500/15 text-info">
                                               image
                                             </span>
                                           )}
@@ -7847,7 +7851,7 @@ export default function App() {
                               type="button"
                               onClick={handleSaveConnection}
                               disabled={!connectionForm.apiKey.trim() || !connectionForm.model.trim()}
-                              className="h-btn px-btn-x rounded-btn text-sm font-bold bg-emerald-500 text-slate-950 hover:bg-emerald-400 shadow-md shadow-emerald-500/20 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                              className="h-btn px-btn-x rounded-btn text-sm font-bold bg-fill text-on-fill hover:opacity-90 shadow-md shadow-emerald-500/20 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                               {language === "mm" ? "သိမ်းမည်" : "Save connection"}
                             </button>
@@ -7895,7 +7899,7 @@ export default function App() {
                       className={`text-xs px-3 py-2 rounded-xl border font-medium ${
                         testResult.ok
                           ? goodChip
-                          : "bg-red-500/15 text-red-400 border-red-500/30"
+                          : "bg-red-500/15 text-bad border-red-500/30"
                       }`}
                     >
                       <div>
@@ -7906,7 +7910,7 @@ export default function App() {
                         <div className="mt-1.5 space-y-0.5 font-mono text-[11px] font-normal opacity-90">
                           {testResult.keys.map((key) => (
                             <div key={key.index} className="flex items-start gap-1.5">
-                              <span className={key.ok ? "text-emerald-500" : "text-red-400"}>
+                              <span className={key.ok ? "text-good" : "text-bad"}>
                                 {key.ok ? "✓" : "✕"}
                               </span>
                               <span className="shrink-0">
@@ -7934,8 +7938,8 @@ export default function App() {
                       disabled={testLoading}
                       className={`h-btn px-btn-x rounded-btn text-sm font-semibold flex items-center gap-2 transition disabled:opacity-50 disabled:cursor-not-allowed ${
                         isLight
-                          ? "bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100"
-                          : isLight ? "bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100" : "bg-emerald-500/10 text-emerald-400 border border-emerald-500/40 hover:bg-emerald-500/20"
+                          ? "bg-emerald-50 text-good border border-emerald-300 hover:bg-emerald-100"
+                          : isLight ? "bg-emerald-50 text-good border border-emerald-300 hover:bg-emerald-100" : "bg-fill/10 text-good border border-emerald-500/40 hover:bg-fill/20"
                       }`}
                     >
                       <RefreshCw className={`w-4 h-4 ${testLoading ? "animate-spin" : ""}`} />
@@ -7963,7 +7967,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => handleSaveApiSettings()}
-                        className="h-btn px-btn-x-lg rounded-btn text-sm font-bold bg-emerald-500 text-slate-950 hover:bg-emerald-400 shadow-md shadow-emerald-500/20 transition cursor-pointer"
+                        className="h-btn px-btn-x-lg rounded-btn text-sm font-bold bg-fill text-on-fill hover:opacity-90 shadow-md shadow-emerald-500/20 transition cursor-pointer"
                       >
                         {language === "mm" ? "OK (သိမ်းမည်)" : "OK (Save)"}
                       </button>
@@ -7983,7 +7987,7 @@ export default function App() {
                       onClick={() => saveSettings({ language: "mm" })}
                       className={`p-3.5 rounded-xl border text-sm font-semibold transition ${
                         language === "mm"
-                          ? isLight ? "bg-emerald-50 border-emerald-400 text-emerald-700" : "bg-emerald-500/15 border-emerald-500 text-emerald-500"
+                          ? isLight ? "bg-emerald-50 border-emerald-400 text-good" : "bg-fill/15 border-emerald-500 text-good"
                           : isLight
                           ? "bg-slate-100 border-slate-200 text-slate-700"
                           : "bg-slate-800 border-slate-700 text-slate-300"
@@ -7995,7 +7999,7 @@ export default function App() {
                       onClick={() => saveSettings({ language: "en" })}
                       className={`p-3.5 rounded-xl border text-sm font-semibold transition ${
                         language === "en"
-                          ? isLight ? "bg-emerald-50 border-emerald-400 text-emerald-700" : "bg-emerald-500/15 border-emerald-500 text-emerald-500"
+                          ? isLight ? "bg-emerald-50 border-emerald-400 text-good" : "bg-fill/15 border-emerald-500 text-good"
                           : isLight
                           ? "bg-slate-100 border-slate-200 text-slate-700"
                           : "bg-slate-800 border-slate-700 text-slate-300"
@@ -8026,7 +8030,7 @@ export default function App() {
                         onClick={() => saveSettings({ scanMode: option.key })}
                         className={`p-3 rounded-xl border text-sm font-semibold transition ${
                           scanMode === option.key
-                            ? isLight ? "bg-emerald-50 border-emerald-400 text-emerald-700" : "bg-emerald-500/15 border-emerald-500 text-emerald-500"
+                            ? isLight ? "bg-emerald-50 border-emerald-400 text-good" : "bg-fill/15 border-emerald-500 text-good"
                             : isLight
                             ? "bg-slate-100 border-slate-200 text-slate-700"
                             : "bg-slate-800 border-slate-700 text-slate-300"
@@ -8053,7 +8057,7 @@ export default function App() {
                       onClick={() => saveSettings({ theme: "dark" })}
                       className={`p-3.5 rounded-xl border text-sm font-semibold flex items-center justify-center gap-2.5 transition ${
                         theme === "dark"
-                          ? isLight ? "bg-emerald-50 border-emerald-400 text-emerald-700" : "bg-emerald-500/15 border-emerald-500 text-emerald-500"
+                          ? isLight ? "bg-emerald-50 border-emerald-400 text-good" : "bg-fill/15 border-emerald-500 text-good"
                           : isLight
                           ? "bg-slate-100 border-slate-200 text-slate-700"
                           : "bg-slate-800 border-slate-700 text-slate-300"
@@ -8066,7 +8070,7 @@ export default function App() {
                       onClick={() => saveSettings({ theme: "light" })}
                       className={`p-3.5 rounded-xl border text-sm font-semibold flex items-center justify-center gap-2 transition ${
                         theme === "light"
-                          ? isLight ? "bg-emerald-50 border-emerald-400 text-emerald-700" : "bg-emerald-500/15 border-emerald-500 text-emerald-500"
+                          ? isLight ? "bg-emerald-50 border-emerald-400 text-good" : "bg-fill/15 border-emerald-500 text-good"
                           : isLight
                           ? "bg-slate-100 border-slate-200 text-slate-700"
                           : "bg-slate-800 border-slate-700 text-slate-300"

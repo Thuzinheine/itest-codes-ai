@@ -51,6 +51,53 @@
     ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif, sans-serif;
 
   /* ------------------------------------------------------------------ *
+   * Status tones — the four colours the app uses to mean something.
+   *
+   * These exist because the accent shades were being picked by eye, one
+   * call site at a time, and the same green ended up as emerald-500
+   * (2.47:1 on white) in one place and emerald-400 (1.94:1) in another.
+   * Both are fine on the dark shell and both are unreadable on paper.
+   *
+   * The values below are not copied here. `@theme inline` makes every
+   * generated utility (text-good, bg-good, border-good, hover:text-good,
+   * ring-bad …) emit `var(--tone-good)` instead of a literal, so the
+   * palette can be swapped per theme from one place.
+   *
+   * Light values are 700-weight shades, chosen by measuring contrast
+   * against white AND against the 50-weight tint they usually sit on:
+   *   emerald-700  5.36 on white · 5.09 on emerald-50
+   *   sky-700      5.86 on white · 5.49 on sky-50
+   *   amber-700    5.03 on white · 4.85 on amber-50
+   *   red-700      6.42 on white · 5.87 on red-50
+   * Dark values stay on the 300/400 shades the dark theme was built on.
+   * ------------------------------------------------------------------ */
+  --color-good: var(--tone-good);
+  --color-info: var(--tone-info);
+  --color-warn: var(--tone-warn);
+  --color-bad: var(--tone-bad);
+
+  /* Filled surfaces (primary buttons, the active nav pill). The dark shell
+     wants a bright green with near-black ink on it; on paper that same pair
+     goes muddy, so light swaps to a deeper fill with white ink.
+       dark : slate-950 on emerald-500  → 8.15:1
+       light: white on emerald-700      → 5.36:1 */
+  --color-fill: var(--tone-fill);
+  --color-on-fill: var(--tone-on-fill);
+
+  /* Ink for text that sits on a 50-weight tint rather than on the page.
+     A tint is darker than white, so the 700 used on paper loses just enough
+     contrast to miss 4.5:1 (5.09 → 4.03 for emerald). These are the 800
+     shades, which clear it even on the tint. */
+  --color-good-ink: var(--tone-good-ink);
+  --color-info-ink: var(--tone-info-ink);
+
+  /* Filled "online" surfaces. Kept separate from --color-fill because the
+     online scan is blue by convention; the light theme only needs to move
+     it from a bright sky-500 to a deeper blue so white ink can sit on it. */
+  --color-info-fill: var(--tone-info-fill);
+  --color-on-info-fill: var(--tone-on-info-fill);
+
+  /* ------------------------------------------------------------------ *
    * App shell scale — 8-point grid
    *
    * One source of truth for the drawer, the top bar, the page gutters and
@@ -83,6 +130,87 @@
   --spacing-btn-x-lg: 1.5rem; /* 24px wide button padding */
   --radius-nav: 0.5rem; /* 8px */
   --radius-btn: 0.5rem; /* 8px */
+}
+
+/* Default: the dark shell the app ships with. */
+:root {
+  --tone-good: oklch(0.765 0.177 163.223); /* emerald-400 */
+  --tone-info: oklch(0.746 0.16 232.661); /* sky-400 */
+  --tone-warn: oklch(0.828 0.189 84.429); /* amber-400 */
+  --tone-bad: oklch(0.704 0.191 22.216); /* red-400 */
+  --tone-fill: oklch(0.696 0.17 162.48); /* emerald-500 */
+  --tone-on-fill: oklch(0.129 0.042 264.695); /* slate-950 */
+  --tone-good-ink: oklch(0.765 0.177 163.223); /* emerald-400 */
+  --tone-info-ink: oklch(0.746 0.16 232.661); /* sky-400 */
+  --tone-info-fill: oklch(0.685 0.169 237.323); /* sky-500 */
+  --tone-on-info-fill: oklch(0.129 0.042 264.695); /* slate-950 */
+}
+
+/* ------------------------------------------------------------------ *
+ * LIGHT THEME — "Ink & Paper"
+ *
+ * The previous light theme paired a blue-tinted page (#F8FAFC) with a
+ * blue-tinted green (emerald #047857) and a green tint (#ECFDF5). Three
+ * different undertones under one another, which is why it read as a white
+ * and green that did not sit together.
+ *
+ * This palette removes hue from the shell entirely: the page is a warm
+ * off-white, the cards are true white, and every "brand" surface is
+ * graphite. Amber/red keep their meaning for status. No green anywhere.
+ *
+ *   page   #FBFBF9   card  #FFFFFF   tint  #F1F2F0   border #E2E3E0
+ *   ink    #14181C   muted #5C6470   accent #1E293B
+ *
+ * Set on <html> by App, so it also reaches portals and anything rendered
+ * outside the React root. Dark is untouched: the :root block above is the
+ * dark shell and these overrides only apply once data-theme="light".
+ * ------------------------------------------------------------------ */
+:root[data-theme="light"] {
+  /* Status tones. "good" is now graphite rather than green; warn/bad stay
+     warm so a discrepant row is still instantly different from a match. */
+  --tone-good: #1e293b;
+  --tone-info: #1d4ed8;
+  --tone-warn: #b45309;
+  --tone-bad: #b91c1c;
+  --tone-fill: #1e293b;
+  --tone-on-fill: #ffffff;
+  --tone-good-ink: #14181c;
+  --tone-info-ink: #1e40af;
+  --tone-info-fill: #1e40af;
+  --tone-on-info-fill: #ffffff;
+
+  /* The slate scale is the app's neutral shell: page, cards, rules, text.
+     Remapped to warm paper so nothing blue survives in the background. */
+  --color-slate-50: #fbfbf9;
+  --color-slate-100: #f4f4f1;
+  --color-slate-200: #e2e3e0;
+  --color-slate-300: #cfd1cd;
+  --color-slate-400: #9b9e99;
+  --color-slate-500: #5c6470;
+  --color-slate-600: #4a5159;
+  --color-slate-700: #34383e;
+  --color-slate-800: #23272c;
+  --color-slate-900: #14181c;
+  --color-slate-950: #0b0e11;
+
+  /* Emerald was the brand hue. Those utilities are still used for tints,
+     rules and soft fills, so the whole ramp is pointed at graphite instead
+     of deleting every call site. */
+  --color-emerald-50: #f1f2f0;
+  --color-emerald-100: #e7e8e5;
+  --color-emerald-200: #d7d9d5;
+  --color-emerald-300: #bcc0ba;
+  --color-emerald-400: #8e948d;
+  --color-emerald-500: #6b7280;
+  --color-emerald-600: #3f4650;
+  --color-emerald-700: #1e293b;
+  --color-emerald-800: #14181c;
+  --color-emerald-900: #0b0e11;
+
+  /* Teal is the second green in the system — same treatment. */
+  --color-teal-300: #bcc0ba;
+  --color-teal-400: #8e948d;
+  --color-teal-500: #6b7280;
 }
 
 html,

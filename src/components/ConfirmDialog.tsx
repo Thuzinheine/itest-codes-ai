@@ -108,11 +108,11 @@ export function ConfirmDialog({
   const isDanger = tone === "danger";
   const iconTone = isDanger
     ? isLight
-      ? "border-red-200 bg-red-50 text-red-600 ring-red-500/10"
-      : "border-red-500/30 bg-red-500/10 text-red-400 ring-red-500/10"
+      ? "border-red-200 bg-red-50 text-bad ring-red-500/10"
+      : "border-red-500/30 bg-red-500/10 text-bad ring-red-500/10"
     : isLight
-    ? "border-emerald-200 bg-emerald-50 text-emerald-600 ring-emerald-500/10"
-    : "border-emerald-500/30 bg-emerald-500/10 text-emerald-400 ring-emerald-500/10";
+    ? "border-emerald-200 bg-emerald-50 text-good ring-emerald-500/10"
+    : "border-emerald-500/30 bg-emerald-500/10 text-good ring-emerald-500/10";
 
   return (
     <div
@@ -178,7 +178,7 @@ export function ConfirmDialog({
                   ? `bg-red-600 text-white hover:bg-red-500 active:bg-red-700 focus-visible:ring-red-400 ${
                       isLight ? "focus-visible:ring-offset-white" : "focus-visible:ring-offset-slate-900"
                     }`
-                  : `bg-emerald-500 text-slate-950 hover:bg-emerald-400 active:bg-emerald-600 focus-visible:ring-emerald-400 ${
+                  : `bg-fill text-on-fill hover:opacity-90 active:bg-emerald-600 focus-visible:ring-emerald-400 ${
                       isLight ? "focus-visible:ring-offset-white" : "focus-visible:ring-offset-slate-900"
                     }`
               }`}

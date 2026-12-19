@@ -108,6 +108,32 @@ function kickoffTime(iso: string | null): string {
   return `${hours % 12 || 12}:${minutes} ${hours < 12 ? "AM" : "PM"}`;
 }
 
+/**
+ * Black or white, whichever reads on `hex`.
+ *
+ * Used for the initials badge, where the background is a colour supplied by
+ * the fixture feed rather than one of our own. Takes #rgb or #rrggbb; anything
+ * unparseable falls back to white, which is what the old code always used.
+ */
+function readableOn(hex: string): string {
+  const raw = hex.trim().replace(/^#/, "");
+  const full =
+    raw.length === 3
+      ? raw
+          .split("")
+          .map((c) => c + c)
+          .join("")
+      : raw;
+  if (!/^[0-9a-f]{6}$/i.test(full)) return "#ffffff";
+  const channel = (i: number) => {
+    const v = parseInt(full.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4);
+  // Same crossover the WCAG rules imply: white wins below this luminance.
+  return luminance > 0.179 ? "#0f172a" : "#ffffff";
+}
+
 export function LiveScores({ isLight, language }: LiveScoresProps) {
   const today = localIsoDate(new Date());
   const [date, setDate] = useState(today);
@@ -350,9 +376,9 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
    * stays 500: it is a shape, not text, and needs to look identical in both
    * themes.
    */
-  const liveText = isLight ? "text-emerald-700" : "text-emerald-400";
-  const liveScore = isLight ? "text-emerald-700" : "text-emerald-500";
-  const liveDot = isLight ? "bg-emerald-600" : "bg-emerald-500";
+  const liveText = "text-good";
+  const liveScore = "text-good";
+  const liveDot = "bg-good";
   const chipIdle = isLight
     ? "bg-slate-100 text-slate-600 hover:bg-slate-200"
     : "bg-slate-800/70 text-slate-300 hover:bg-slate-700";
@@ -364,8 +390,8 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
    * label is 14px bold, so it clears AA for large text).
    */
   const chipActive = isLight
-    ? "bg-emerald-600 text-white shadow-sm shadow-emerald-900/20 hover:bg-emerald-700"
-    : "bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/25";
+    ? "bg-fill text-on-fill shadow-sm shadow-emerald-900/20 hover:opacity-90"
+    : "bg-fill text-on-fill shadow-sm shadow-emerald-500/25";
   /**
    * Row separators. This used to be `divide-slate-200 dark:divide-slate-800`,
    * and the dark: variant follows the OS colour scheme, not the app theme —
@@ -480,7 +506,12 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
    */
   const crest = (team: LiveMatch["home"], dimmed: boolean) => {
     const initials = team.short.slice(0, 3);
+    // The feed's own club colour is used raw, and plenty of clubs are yellow
+    // or white — white initials on those vanish (1.2:1 was measured on the
+    // pale grey fallback alone). Pick the initial colour from the badge's
+    // luminance instead of assuming white.
     const bg = team.color || (isLight ? "#e2e8f0" : "#1e293b");
+    const initialInk = readableOn(bg);
     return (
       <span
         className={`relative flex h-6 w-6 shrink-0 items-center justify-center md:h-7 md:w-7 ${dimmed ? "opacity-55" : ""}`}
@@ -502,8 +533,8 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           />
         ) : (
           <span
-            className="flex h-6 w-6 items-center justify-center rounded-full text-[9px] font-bold leading-none text-white md:h-7 md:w-7 md:text-[10px]"
-            style={{ backgroundColor: bg }}
+            className="flex h-6 w-6 items-center justify-center rounded-full text-[9px] font-bold leading-none md:h-7 md:w-7 md:text-[10px]"
+            style={{ backgroundColor: bg, color: initialInk }}
           >
             {initials}
           </span>
@@ -522,7 +553,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
             {copy.title}
             {liveCount > 0 && (
               <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${
-                isLight ? "bg-emerald-50 text-emerald-700" : "bg-emerald-500/15 text-emerald-400"
+                isLight ? "bg-emerald-50 text-good" : "bg-emerald-500/15 text-good"
               }`}>
                 {liveCount} {copy.live}
               </span>
@@ -676,7 +707,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
                   leagueId === league.id ? chipActive : chipIdle
                 }`}
               >
-              {league.hasLive && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
+              {league.hasLive && <span className="h-1.5 w-1.5 rounded-full bg-good" />}
               <span className="max-w-[11rem] truncate">{league.name}</span>
               <span className="tabular-nums opacity-70">{league.count}</span>
             </button>
@@ -734,7 +765,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
             isLight
               ? "border-amber-300 bg-amber-50 text-amber-800"
-              : "border-amber-500/30 bg-amber-500/10 text-amber-300"
+              : "border-amber-500/30 bg-amber-500/10 text-warn"
           }`}
         >
           <WifiOff className="mt-0.5 h-4 w-4 shrink-0" />
@@ -745,7 +776,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
       {/* Body */}
       {loading && !current ? (
         <div className={`flex flex-col items-center gap-3 rounded-2xl border px-4 py-16 ${card}`}>
-          <Loader2 className="h-6 w-6 animate-spin text-emerald-500" />
+          <Loader2 className="h-6 w-6 animate-spin text-good" />
           <span className={`text-sm ${muted}`}>{copy.updating}</span>
         </div>
       ) : error && !current ? (
@@ -755,7 +786,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
           <button
             type="button"
             onClick={() => void load(date)}
-            className="inline-flex h-11 items-center gap-2 rounded-btn bg-emerald-600 px-btn-x text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700"
+            className="inline-flex h-11 items-center gap-2 rounded-btn bg-fill px-btn-x text-sm font-bold text-on-fill shadow-sm transition hover:opacity-90"
           >
             <RefreshCw className="h-4 w-4" />
             {copy.retry}
@@ -793,8 +824,8 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
               >
                 {league.hasLive && (
                   <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-60" />
-                    <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-good opacity-60" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-good" />
                   </span>
                 )}
                 <span className={`min-w-0 flex-1 truncate text-[15px] font-bold ${strong}`}>
