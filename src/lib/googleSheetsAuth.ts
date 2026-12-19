@@ -6,6 +6,7 @@ import {
   GoogleAuthProvider,
   onAuthStateChanged,
   setPersistence,
+  signInAnonymously,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -70,6 +71,18 @@ let cachedProfile: GoogleAccountProfile | null = null;
 
 const EMPTY_PROFILE: GoogleAccountProfile = {
   displayName: null,
+  email: null,
+  photoURL: null,
+};
+
+/**
+ * Label for an anonymous Firebase session. In-app browsers without real popup
+ * windows cannot finish Google's auth handler (its third-party storage is
+ * partitioned), so a guest signs in anonymously instead and scans with the
+ * server accepting the anonymous Firebase ID token.
+ */
+const GUEST_PROFILE: GoogleAccountProfile = {
+  displayName: "Guest",
   email: null,
   photoURL: null,
 };
@@ -269,6 +282,11 @@ export function initGoogleSheetsAuth(
           cachedProfile ?? (Object.values(profile).some(Boolean) ? profile : EMPTY_PROFILE);
         if (accessToken) {
           onAuthSuccess?.(resolvedProfile, accessToken);
+        } else if (user.isAnonymous) {
+          // Anonymous Firebase session: signed in for the app's API, but no
+          // Google Sheets token. The UI stays usable; Sheet save asks for
+          // Google sign-in.
+          onAuthSuccess?.(cachedProfile ?? GUEST_PROFILE, "");
         } else if (!isSigningIn) {
           onAuthFailure?.(resolvedProfile);
         }
@@ -322,6 +340,29 @@ export async function signInWithGoogleSheets(): Promise<GoogleSheetsSignInResult
       throw error;
     }
     return { status: "signed-in", ...completeSignIn(result) };
+  } finally {
+    isSigningIn = false;
+  }
+}
+
+export type GoogleGuestSignInResult = { status: "guest"; user: GoogleAccountProfile };
+
+/**
+ * Guest sign-in with an anonymous Firebase account. Gives the app a valid
+ * Firebase ID token for its own API without opening Google's auth handler
+ * (which in-app browsers cannot finish because its storage is partitioned).
+ * The anonymous provider must be enabled in the Firebase console.
+ */
+export async function continueAsGuest(): Promise<GoogleGuestSignInResult> {
+  isSigningIn = true;
+  try {
+    const result = await signInAnonymously(auth);
+    if (!result.user.isAnonymous) {
+      return { status: "guest", user: pickProfile(result.user) };
+    }
+    clearGoogleSheetsAccessToken();
+    persistProfile(GUEST_PROFILE);
+    return { status: "guest", user: GUEST_PROFILE };
   } finally {
     isSigningIn = false;
   }

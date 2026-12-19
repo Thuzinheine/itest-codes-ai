@@ -7,6 +7,8 @@ import { createHash, timingSafeEqual } from "crypto";
 import dotenv from "dotenv";
 import { loadRegistry } from "./lib/team-names.ts";
 import {
+  countMatchTimeLines,
+  isCompleteScanResult,
   normalizeScannedMatches,
   parseJsonStrict as parseJsonStrictCore,
   parseOcrPipeText,
@@ -2726,9 +2728,10 @@ Never strip "=" from "= -65". Copy every fixture from top to bottom. Do not skip
       // Falls back seamlessly to Gemini/OpenRouter if unset or if Vision fails.
       const cloudVisionKey = String(process.env.GOOGLE_CLOUD_VISION_API_KEY || "").trim();
       let cloudVisionDiag: {
-        status: "not-configured" | "used" | "no-rows" | "error" | "blocked";
+        status: "not-configured" | "used" | "no-rows" | "incomplete" | "error" | "blocked";
         words?: number;
         rows?: number;
+        expected?: number;
         error?: string;
       } = { status: cloudVisionKey ? (serverApiKeysAllowed() ? "no-rows" : "blocked") : "not-configured" };
 
@@ -2741,7 +2744,8 @@ Never strip "=" from "= -65". Copy every fixture from top to bottom. Do not skip
             sheetType,
             Math.min(20_000, totalScanBudgetMs - 5000)
           );
-          if (cvResult.rows.length > 0) {
+          const cvExpected = countMatchTimeLines(cvResult.rawText, sheetType);
+          if (isCompleteScanResult(cvResult.rows, cvResult.rawText, sheetType)) {
             extractedOcrText = cvResult.rawText;
             rawResponseText = JSON.stringify({ scannedMatches: cvResult.rows });
             usedPipeline = "cloud-vision";
@@ -2749,6 +2753,16 @@ Never strip "=" from "= -65". Copy every fixture from top to bottom. Do not skip
             console.log(
               `[scan ${sheetType}/${mode}] cloud-vision ok: ` +
                 `time=${Date.now() - cvStartedAt}ms, words=${cvResult.wordCount}, rows=${cvResult.rows.length}`
+            );
+          } else if (cvResult.rows.length > 0) {
+            cloudVisionDiag = {
+              status: "incomplete",
+              words: cvResult.wordCount,
+              rows: cvResult.rows.length,
+              expected: cvExpected,
+            };
+            console.warn(
+              `[scan ${sheetType}/${mode}] cloud-vision read ${cvResult.rows.length}/${cvExpected} rows; falling back to AI OCR`
             );
           } else {
             cloudVisionDiag = { status: "no-rows", words: cvResult.wordCount, rows: 0 };
@@ -2763,13 +2777,25 @@ Never strip "=" from "= -65". Copy every fixture from top to bottom. Do not skip
         }
       }
 
+      // Surfaced only when a scan has to stop for a missing AI key: explains
+      // why the exact Cloud Vision OCR step did not produce the result.
+      const cloudVisionHint = () => {
+        if (cloudVisionDiag.status === "not-configured" || cloudVisionDiag.status === "used") return "";
+        const detail = cloudVisionDiag.error
+          ? ` — ${String(cloudVisionDiag.error).slice(0, 180)}`
+          : cloudVisionDiag.status === "incomplete"
+          ? ` (${cloudVisionDiag.rows}/${cloudVisionDiag.expected} rows)`
+          : "";
+        return ` [Cloud Vision: ${cloudVisionDiag.status}${detail}]`;
+      };
+
       if (rawResponseText) {
         // Already extracted by dedicated Cloud Vision OCR — skip LLM providers.
       } else if (apiProvider === "openrouter") {
         const openRouterConnections = resolveOpenRouterConnections(req.body);
         if (openRouterConnections.length === 0) {
           return res.status(400).json({
-            error: "OpenRouter API Key မရှိသေးပါ။ Settings တွင် API Key ထည့်သွင်းပါ (သို့မဟုတ် .env တွင် OPENROUTER_API_KEYS ထည့်ပါ)။",
+            error: `OpenRouter API Key မရှိသေးပါ။ Settings တွင် API Key ထည့်သွင်းပါ (သို့မဟုတ် .env တွင် OPENROUTER_API_KEYS ထည့်ပါ)။${cloudVisionHint()}`,
           });
         }
 
@@ -2812,7 +2838,7 @@ Never strip "=" from "= -65". Copy every fixture from top to bottom. Do not skip
               const ocrMs = Date.now() - step1StartedAt;
               const localParseStartedAt = Date.now();
               const fastRows = parseOcrPipeText(cleanedOcr, sheetType);
-              if (fastRows.length > 0) {
+              if (isCompleteScanResult(fastRows, cleanedOcr, sheetType)) {
                 rawResponseText = JSON.stringify({ scannedMatches: fastRows });
                 usedPipeline = "two-step-fast";
                 console.log(
@@ -2941,7 +2967,7 @@ Never strip "=" from "= -65". Copy every fixture from top to bottom. Do not skip
         const geminiKeys = resolveGeminiKeys(customApiKey);
         if (geminiKeys.length === 0) {
           return res.status(400).json({
-            error: "Gemini API Key မရှိသေးပါ။ Settings တွင် API Key ထည့်သွင်းပါ (သို့မဟုတ် .env / .env.local တွင် GEMINI_API_KEY ထည့်ပါ)။",
+            error: `Gemini API Key မရှိသေးပါ။ Settings တွင် API Key ထည့်သွင်းပါ (သို့မဟုတ် .env / .env.local တွင် GEMINI_API_KEY ထည့်ပါ)။${cloudVisionHint()}`,
           });
         }
 
@@ -3010,7 +3036,7 @@ Never strip "=" from "= -65". Copy every fixture from top to bottom. Do not skip
               const ocrMs = Date.now() - step1StartedAt;
               const localParseStartedAt = Date.now();
               const fastRows = parseOcrPipeText(copied, sheetType);
-              if (fastRows.length > 0) {
+              if (isCompleteScanResult(fastRows, copied, sheetType)) {
                 rawResponseText = JSON.stringify({ scannedMatches: fastRows });
                 usedPipeline = "two-step-fast";
                 console.log(
@@ -3246,15 +3272,26 @@ Never strip "=" from "= -65". Copy every fixture from top to bottom. Do not skip
           );
         }
       }
+      const expectedRows = extractedOcrText ? countMatchTimeLines(extractedOcrText, sheetType) : 0;
+      if (expectedRows > parsed.scannedMatches.length && parsed.scannedMatches.length > 0) {
+        console.warn(
+          `[scan ${sheetType}/${mode}] ${parsed.scannedMatches.length}/${expectedRows} rows returned — ` +
+            `the transcription shows more matches than the result contains`
+        );
+      }
       parsed.scanDebug = {
         pipeline: usedPipeline,
         ocrChars: extractedOcrText.length,
         rows: parsed.scannedMatches.length,
+        expectedRows,
         goalDownFilled: goalDownCount,
         goalUpFilled: parsed.scannedMatches.filter((r: any) => r.goalLine).length,
         nameCheckRan,
         nameCheckAgree: parsed.scannedMatches.filter((r: any) => r.nameCheck === "ok").length,
         nameCheckDiffer: parsed.scannedMatches.filter((r: any) => r.nameCheck === "diff").length,
+        cloudVision: cloudVisionDiag.status,
+        ...(cloudVisionDiag.error ? { cloudVisionError: cloudVisionDiag.error } : {}),
+        ...(cloudVisionDiag.expected ? { cloudVisionExpected: cloudVisionDiag.expected } : {}),
       };
       // Local dev only: keep the last scan result on disk so it can be
       // inspected without opening the browser's localStorage.

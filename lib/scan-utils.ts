@@ -160,8 +160,26 @@ export function parseJsonStrict(rawText: string, contextLabel: string) {
  * "3=" → "3 =", "=-" → "= -". Decimal / Asian-handicap forms ("-0.5",
  * "0/0.5", "2.5/3") are left untouched.
  */
+const FULLWIDTH_SIGN_MAP: Record<string, string> = {
+  "\uFF0B": "+",
+  "\uFF0D": "-",
+  "\uFF1D": "=",
+  "\uFF0E": ".",
+  "\u2212": "-",
+  "\u2012": "-",
+  "\u2013": "-",
+  "\u2014": "-",
+};
+
+/** Folds full-width digits/signs and Unicode dashes into sheet notation. */
+function foldWidthCharacters(raw: string): string {
+  return raw
+    .replace(/[\uFF10-\uFF19]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[\uFF0B\uFF0D\uFF1D\uFF0E\u2212\u2012\u2013\u2014]/g, (ch) => FULLWIDTH_SIGN_MAP[ch] || ch);
+}
+
 export function normalizeOddsToken(raw: string): string {
-  const value = String(raw ?? "").replace(/\s+/g, " ").trim();
+  const value = foldWidthCharacters(String(raw ?? "")).replace(/\s+/g, " ").trim();
   if (!value) return "";
   const zeroWater = value.match(/^(\d+|=)\s*([+\-=])$/);
   if (zeroWater) return `${zeroWater[1]} ${zeroWater[2]}`;
@@ -206,6 +224,114 @@ export function cleanClockOnly(raw: unknown): string {
   return clock || withoutLabel;
 }
 
+const TIME_IN_TEXT_RE = /(^|[^\d./-])(\d{1,2})\s*[:.]\s*(\d{2})(?=$|[^\d./-])/g;
+
+/**
+ * Counts how many match rows a transcription visibly contains, so a partially
+ * parsed result (rows silently dropped by the fast parser) is never accepted as
+ * the finished scan. Dates such as "( 12.12.2026 )" are ignored.
+ */
+export function countMatchTimeLines(rawText: string, sheetType: "local" | "online"): number {
+  const text = String(rawText ?? "").replace(/\r/g, "");
+  if (!text.trim()) return 0;
+  const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
+
+  if (sheetType === "online") {
+    const headers = lines.filter(
+      (line) => /^\[?\s*time\s*\]/i.test(line) || /ပွဲချိန်/.test(line)
+    ).length;
+    if (headers > 0) return headers;
+  }
+
+  let count = 0;
+  for (const line of lines) {
+    for (const match of line.matchAll(TIME_IN_TEXT_RE)) {
+      const hour = Number(match[2]);
+      const minute = Number(match[3]);
+      if (hour > 24 || minute > 59) continue;
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * A scan result is complete when the number of parsed rows covers every match
+ * time the transcription shows. Gives up only when the text has no times at all.
+ */
+export function isCompleteScanResult(
+  rows: unknown,
+  ocrText: string,
+  sheetType: "local" | "online"
+): boolean {
+  if (!Array.isArray(rows) || rows.length === 0) return false;
+  const expected = countMatchTimeLines(ocrText, sheetType);
+  if (expected === 0) return true;
+  return rows.length >= expected;
+}
+
+/** Base goals of a Burmese odds token: "=" → 0, "2 +65" → 2, else null. */
+function parsedOddsBase(token: string): number | null {
+  const match = String(token ?? "").match(/^(=|\d{1,2})(?:\s|[+\-=]|$)/);
+  if (!match) return null;
+  if (match[1] === "=") return 0;
+  const value = Number(match[1]);
+  return Number.isFinite(value) ? value : null;
+}
+
+/**
+ * When OCR drops one cell of a local row, the neighbouring value slides into
+ * the wrong column (G ↑ into Body 1, or G ↓ into Body 2). The base-goal number
+ * is the tell: a slid value matches the base of the opposite line, not the
+ * base of its own market partner. These guards move the value back.
+ */
+function repairLocalOddsColumns(cells: {
+  handicap: string;
+  awayOdds: string;
+  goalLine: string;
+  goalDown: string;
+}): { handicap: string; awayOdds: string; goalLine: string; goalDown: string } {
+  let { handicap, awayOdds, goalLine, goalDown } = cells;
+
+  // Body 1 dropped → G ↑ slid into handicap.
+  if (!goalLine && handicap && awayOdds && goalDown) {
+    const hBase = parsedOddsBase(handicap);
+    const aBase = parsedOddsBase(awayOdds);
+    const gdBase = parsedOddsBase(goalDown);
+    if (
+      hBase !== null &&
+      aBase !== null &&
+      gdBase !== null &&
+      Math.abs(hBase - aBase) >= 2 &&
+      Math.abs(hBase - gdBase) <= 1
+    ) {
+      goalLine = handicap;
+      handicap = "";
+    }
+  }
+
+  // Body 2 dropped → G ↓ slid into awayOdds. Only move it when the two Body
+  // bases differ by at least two goals: Body lines can legitimately differ by
+  // one, so a smaller gap is not proof of a missing cell.
+  if (goalLine && awayOdds && !goalDown && handicap) {
+    const gBase = parsedOddsBase(goalLine);
+    const aBase = parsedOddsBase(awayOdds);
+    const hBase = parsedOddsBase(handicap);
+    if (
+      gBase !== null &&
+      aBase !== null &&
+      hBase !== null &&
+      gBase === aBase &&
+      Math.abs(hBase - aBase) >= 2
+    ) {
+      goalDown = awayOdds;
+      awayOdds = "";
+    }
+  }
+
+  return { handicap, awayOdds, goalLine, goalDown };
+}
+
 /**
  * Normalizes every scanned row into the exact 7-column table schema and carries
  * forward printed league headers when a row omits it.
@@ -248,6 +374,9 @@ export function normalizeScannedMatches(
       if (!goalLine && overOdds) {
         goalLine = overOdds;
       }
+      handicap = normalizeOddsToken(handicap);
+      awayOdds = normalizeOddsToken(awayOdds);
+      goalLine = normalizeOddsToken(goalLine);
       overOdds = goalLine;
       underOdds = "";
       goalDown = "";
@@ -261,6 +390,11 @@ export function normalizeScannedMatches(
       awayOdds = normalizeOddsToken(awayOdds);
       goalLine = normalizeOddsToken(goalLine);
       goalDown = normalizeOddsToken(goalDown);
+      const repaired = repairLocalOddsColumns({ handicap, awayOdds, goalLine, goalDown });
+      handicap = repaired.handicap;
+      awayOdds = repaired.awayOdds;
+      goalLine = repaired.goalLine;
+      goalDown = repaired.goalDown;
     }
 
     const arrowPicked = homeHasArrow || awayHasArrow;
@@ -290,15 +424,14 @@ export function normalizeScannedMatches(
   });
 }
 
-const PIPE_BLANK_RE = /^(?:\(blank\)|blank|empty|n\/a|none|—|–)$/i;
+const PIPE_BLANK_RE = /^\(?\s*(?:blank|empty|n\/a|none|[-—–])\s*\)?$/i;
 const PIPE_ARROW_RE = /[↑▲^⇧⬆]/g;
-const PIPE_TIME_RE = /^\d{1,2}:\d{2}(?:\s*(?:am|pm))?$/i;
+const PIPE_TIME_RE = /^\(?\s*\d{1,2}\s*[:.]\s*\d{2}(?:\s*(?:am|pm|နာရီ))?\s*\)?$/i;
 const PIPE_ODDS_RE = /^(?:=|\d{1,2})\s*(?:[+\-=]\s*(?:\d{1,3}|=)?)$|^=$/;
 const PIPE_DATE_LINE_RE = /^\s*\(?\s*\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\s*\)?/;
 
 function cleanPipeCell(raw: string): string {
-  const val = String(raw ?? "")
-    .replace(/\u2212/g, "-")
+  const val = foldWidthCharacters(String(raw ?? ""))
     .replace(/\s+/g, " ")
     .trim();
   if (!val || PIPE_BLANK_RE.test(val)) return "";

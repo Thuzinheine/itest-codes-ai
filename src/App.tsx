@@ -55,6 +55,7 @@ import {
 import {
   clearGoogleSheetsAccessToken,
   clearFirebaseIdToken,
+  continueAsGuest,
   getGoogleSheetsAccessToken,
   getGoogleSheetsTokenExpiresAt,
   getStoredGoogleProfile,
@@ -1135,6 +1136,11 @@ function googleSignInErrorMessage(err: unknown, language: "mm" | "en"): string {
       ? `ဤ Domain (${host}) ကို Firebase Authentication ၏ Authorized domains ထဲတွင် မထည့်ရသေးပါ။ Firebase Console > Authentication > Settings > Authorized domains တွင် ထည့်သွင်းပြီး ထပ်စမ်းပါ။`
       : `This domain (${host}) is not in Firebase Authorized domains. Add it under Firebase Console > Authentication > Settings > Authorized domains.`;
   }
+  if (code === "auth/operation-not-allowed" || code === "auth/admin-restricted-operation") {
+    return language === "mm"
+      ? "Guest ဝင်ရောက်မှု မဖွင့်ရသေးပါ။ Firebase Console → Authentication → Sign-in method → Anonymous ကို Enable လုပ်ပြီး Save ပါ။"
+      : "Guest sign-in is not enabled. In Firebase Console → Authentication → Sign-in method, enable Anonymous and Save.";
+  }
   return (
     message ||
     (language === "mm" ? "Google Sign-In မအောင်မြင်ပါ။" : "Google Sign-In failed.")
@@ -1242,6 +1248,17 @@ export default function App() {
   // Editable Scanned Data State
   const [localScanned, setLocalScanned] = useState<ScannedMatch[]>([]);
   const [onlineScanned, setOnlineScanned] = useState<ScannedMatch[]>([]);
+  // Last scan diagnostics per sheet ("Read by Cloud Vision OCR" label + errors).
+  const [scanDebugByType, setScanDebugByType] = useState<{ local: any; online: any }>(() => {
+    const read = (sheet: "local" | "online") => {
+      try {
+        return JSON.parse(localStorage.getItem(`odds_scan_debug_${sheet}`) || "null");
+      } catch {
+        return null;
+      }
+    };
+    return { local: read("local"), online: read("online") };
+  });
 
   const [loadingLocal, setLoadingLocal] = useState(false);
   const [loadingOnline, setLoadingOnline] = useState(false);
@@ -2248,10 +2265,14 @@ export default function App() {
     if (!dataUrl || !/^data:image\/[a-z0-9.+-]+;base64,/i.test(dataUrl)) {
       return Promise.resolve(dataUrl);
     }
-    const maxSide = mode === "fast" ? 2000 : 2560;
-    const minWidth = mode === "fast" ? 1280 : 1500;
-    const quality = mode === "fast" ? 0.76 : mode === "balanced" ? 0.78 : 0.8;
-    const targetBytes = mode === "fast" ? 750_000 : mode === "balanced" ? 1_300_000 : 1_800_000;
+    const maxSide = mode === "fast" ? 2000 : mode === "balanced" ? 2560 : 3072;
+    const minWidth = mode === "fast" ? 1280 : mode === "balanced" ? 1500 : 1600;
+    const quality = mode === "fast" ? 0.76 : mode === "balanced" ? 0.8 : 0.84;
+    const targetBytes = mode === "fast" ? 750_000 : mode === "balanced" ? 1_400_000 : 2_000_000;
+    // Small sheets / phone screenshots (e.g. 872×1440) are too small for the
+    // vision model to read tiny Burmese club names. Upscaling before OCR gives
+    // every name cell more image tokens; Fast mode skips it to stay quick.
+    const minSide = mode === "fast" ? 0 : mode === "balanced" ? 2000 : 2400;
 
     return new Promise((resolve) => {
       const img = new Image();
@@ -2260,14 +2281,19 @@ export default function App() {
         const h = img.naturalHeight;
         const longestSide = Math.max(w, h);
         const needsResize = longestSide > maxSide;
+        const needsUpscale = minSide > 0 && longestSide < minSide;
         const shouldEnhance = sheetType === "local" && mode === "fast";
-        if (!needsResize && !shouldEnhance && dataUrl.length <= targetBytes) {
+        if (!needsResize && !needsUpscale && !shouldEnhance && dataUrl.length <= targetBytes) {
           resolve(dataUrl);
           return;
         }
-        let scale = needsResize ? maxSide / longestSide : 1;
+        let scale = needsResize
+          ? maxSide / longestSide
+          : needsUpscale
+          ? Math.min(2.2, minSide / longestSide)
+          : 1;
         if (w * scale < minWidth) {
-          scale = Math.min(1, minWidth / w);
+          scale = Math.max(scale, minWidth / w);
         }
         if (longestSide * scale > MAX_SCAN_CANVAS_SIDE) {
           scale = MAX_SCAN_CANVAS_SIDE / longestSide;
@@ -2321,7 +2347,7 @@ export default function App() {
             }
             const fitsCap = best && best.length <= MAX_SCAN_IMAGE_BYTES;
             resolve(
-              best && (fitsCap ? shouldEnhance || best.length < dataUrl.length : best.length < dataUrl.length)
+              best && (fitsCap ? shouldEnhance || needsUpscale || best.length < dataUrl.length : best.length < dataUrl.length)
                 ? best
                 : dataUrl
             );
@@ -2414,6 +2440,13 @@ export default function App() {
     if (!response.ok) throw new Error(data.error || `Failed to scan ${type} sheet`);
     if (data.scanDebug) {
       console.info(`[scan ${type}] rows=${data.scanDebug.rows} G↑=${data.scanDebug.goalUpFilled} G↓=${data.scanDebug.goalDownFilled}`);
+      try {
+        localStorage.setItem(
+          `odds_scan_debug_${type}`,
+          JSON.stringify({ ...data.scanDebug, at: new Date().toISOString() })
+        );
+      } catch {}
+      setScanDebugByType((prev) => ({ ...prev, [type]: data.scanDebug }));
       if (data.scanDebug.nameCheckRan) {
         console.info(
           `[scan ${type}] name check: ${data.scanDebug.nameCheckAgree} agree, ${data.scanDebug.nameCheckDiffer} differ`
@@ -2421,6 +2454,20 @@ export default function App() {
       }
       if (type === "local" && data.scanDebug.rows > 0 && data.scanDebug.goalDownFilled === 0) {
         console.warn(`[scan ${type}] the model returned no G ↓ values at all — check the sheet or retry the scan.`);
+      }
+      if (
+        Number(data.scanDebug.expectedRows || 0) > Number(data.scanDebug.rows || 0) &&
+        Number(data.scanDebug.rows || 0) > 0
+      ) {
+        console.warn(
+          `[scan ${type}] ${data.scanDebug.rows}/${data.scanDebug.expectedRows} matches returned — rows are missing.`
+        );
+        setToastMsg(
+          language === "mm"
+            ? `${data.scanDebug.rows}/${data.scanDebug.expectedRows} ပွဲသာ ဖတ်ရပါသည် — ကျန်ပွဲများကို Edit Mode မှာ စစ်ပြီး ဖြည့်ပါ။`
+            : `Read ${data.scanDebug.rows}/${data.scanDebug.expectedRows} matches — check the missing rows in Edit Mode.`
+        );
+        window.setTimeout(() => setToastMsg(null), 5200);
       }
     }
     // Every scan runs through the saved team names, so a spelling the user has
@@ -3018,6 +3065,24 @@ export default function App() {
       setAuthNotice(msg);
     } finally {
       if (!redirecting) setGoogleAuthLoading(false);
+    }
+  };
+
+  const handleContinueAsGuest = async () => {
+    if (googleAuthLoading) return;
+    setGoogleAuthLoading(true);
+    setTeamSaveError(null);
+    setAuthNotice(null);
+    try {
+      const result = await continueAsGuest();
+      setGoogleAuthUser(result.user);
+      setGoogleAccessToken(null);
+      setNeedsAuth(false);
+      setIsCheckingAuth(false);
+    } catch (err) {
+      setAuthNotice(googleSignInErrorMessage(err, language));
+    } finally {
+      setGoogleAuthLoading(false);
     }
   };
 
@@ -4025,6 +4090,28 @@ export default function App() {
                   }
                   className="w-full h-12 text-sm font-semibold shadow-sm hover:shadow-md"
                 />
+
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleContinueAsGuest()}
+                    disabled={googleAuthLoading}
+                    className={`w-full h-11 rounded-xl border text-sm font-semibold transition disabled:opacity-60 ${
+                      isLight
+                        ? "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                        : "border-slate-700 bg-slate-900/70 text-slate-200 hover:bg-slate-800"
+                    }`}
+                  >
+                    {language === "mm"
+                      ? "Google မပါဘဲ ဧည့်သည်အဖြစ် ဆက်သွားရန်"
+                      : "Continue as guest"}
+                  </button>
+                  <p className={`text-[11px] leading-relaxed ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                    {language === "mm"
+                      ? "Guest အနေဖြင့် Scan နှင့် Compare အလုပ်လုပ်ပါမည်။ Google Sheet သိမ်းရန် Google sign-in လိုပါမည်။"
+                      : "Scanning and comparison work as a guest. Saving to Google Sheets needs Google sign-in."}
+                  </p>
+                </div>
               </div>
             </div>
           </div>
@@ -4650,6 +4737,31 @@ export default function App() {
                       ? "စာရွက်မှားဖတ်မိပါက အတန်းကို နှစ်ချက် (သို့) ဖုန်းပေါ်တွင် Edit ကိုနှိပ်၍ တိုက်ရိုက်ပြင်ဆင်/ထပ်ထည့်နိုင်သည်"
                       : "Double-click a row — or tap Edit on a phone — to edit it in place"}
                   </p>
+                  {(() => {
+                    const dbg = scanSubTab === "online" ? scanDebugByType.online : scanDebugByType.local;
+                    if (!dbg) return null;
+                    const engine =
+                      dbg.pipeline === "cloud-vision"
+                        ? "Cloud Vision OCR"
+                        : dbg.pipeline === "two-step-fast" || dbg.pipeline === "two-step"
+                        ? language === "mm"
+                          ? "AI OCR (၂ အဆင့်)"
+                          : "AI OCR (2-step)"
+                        : dbg.pipeline === "single-pass"
+                        ? language === "mm"
+                          ? "AI OCR (၁ ကြိမ်)"
+                          : "AI OCR (1-pass)"
+                        : String(dbg.pipeline || "");
+                    return (
+                      <p className={`mt-1 text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                        {language === "mm" ? "ဖတ်သည့်စနစ်" : "Read by"}: {engine}
+                        {Number(dbg.expectedRows || 0) > 0 ? ` · ${dbg.rows}/${dbg.expectedRows}` : ""}
+                        {dbg.cloudVision && dbg.cloudVision !== "used" && dbg.cloudVision !== "not-configured"
+                          ? ` · Cloud Vision: ${String(dbg.cloudVisionError || dbg.cloudVision).slice(0, 120)}`
+                          : ""}
+                      </p>
+                    );
+                  })()}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5">

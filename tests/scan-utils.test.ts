@@ -2,6 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   cleanClockOnly,
+  countMatchTimeLines,
+  isCompleteScanResult,
   normalizeOddsToken,
   normalizeScannedMatches,
   parseApiKeys,
@@ -27,6 +29,12 @@ describe("normalizeOddsToken", () => {
     assert.equal(normalizeOddsToken("0/0.5"), "0/0.5");
     assert.equal(normalizeOddsToken("2.5/3"), "2.5/3");
     assert.equal(normalizeOddsToken(""), "");
+  });
+
+  it("folds full-width digits and signs into sheet notation", () => {
+    assert.equal(normalizeOddsToken("２＋６５"), "2 +65");
+    assert.equal(normalizeOddsToken("＝ −６５"), "= -65");
+    assert.equal(normalizeOddsToken("３＝"), "3 =");
   });
 });
 
@@ -184,6 +192,113 @@ describe("normalizeScannedMatches", () => {
     assert.equal(rows[0].goalDown, "");
     assert.equal(rows[0].underOdds, "");
   });
+
+  it("repairs a dropped Body 1 when G ↑ slid into the handicap column", () => {
+    const rows = normalizeScannedMatches(
+      [
+        {
+          league: "English Premier League",
+          time: "12:15",
+          homeTeam: "ဖူဟမ်",
+          awayTeam: "ဘရင်းဖို့ဒ်",
+          handicap: "3 -50",
+          awayOdds: "1 +30",
+          goalLine: "",
+          goalDown: "3 +20",
+          homeHasArrow: true,
+          awayHasArrow: false,
+        },
+      ],
+      "local"
+    );
+
+    assert.equal(rows[0].goalLine, "3 -50");
+    assert.equal(rows[0].handicap, "");
+    assert.equal(rows[0].awayOdds, "1 +30");
+    assert.equal(rows[0].goalDown, "3 +20");
+  });
+
+  it("repairs a dropped Body 2 when G ↓ slid into the awayOdds column", () => {
+    const rows = normalizeScannedMatches(
+      [
+        {
+          league: "English Premier League",
+          time: "12:15",
+          homeTeam: "ဖူဟမ်",
+          awayTeam: "ဘရင်းဖို့ဒ်",
+          handicap: "1 -70",
+          awayOdds: "3 -90",
+          goalLine: "3 -50",
+          goalDown: "",
+          homeHasArrow: false,
+          awayHasArrow: true,
+        },
+      ],
+      "local"
+    );
+
+    assert.equal(rows[0].handicap, "1 -70");
+    assert.equal(rows[0].awayOdds, "");
+    assert.equal(rows[0].goalLine, "3 -50");
+    assert.equal(rows[0].goalDown, "3 -90");
+  });
+
+  it("normalizes full-width online prices to sheet notation", () => {
+    const rows = normalizeScannedMatches(
+      [
+        {
+          league: "Italy Serie A",
+          time: "6:00 PM",
+          homeTeam: "အင်တာမီလန်",
+          awayTeam: "တိုရီနို",
+          handicap: "２＋６５",
+          awayOdds: "",
+          homeHasArrow: true,
+          awayHasArrow: false,
+          goalLine: "３＋１０",
+          overOdds: "３＋１０",
+        },
+      ],
+      "online"
+    );
+
+    assert.equal(rows[0].handicap, "2 +65");
+    assert.equal(rows[0].goalLine, "3 +10");
+    assert.equal(rows[0].overOdds, "3 +10");
+  });
+});
+
+describe("scan completeness gate", () => {
+  it("counts local match times and ignores the date banner", () => {
+    const localText = [
+      "( 12.12.2026 ) စနေနေ့",
+      "[LEAGUE] အင်္ဂလန် ပရီးမီးယားလိဂ်",
+      "3 +70 | = +40 | ဖူဟမ် | 9:30 | ဘရင်းဖို့ဒ် | = -60 | 3 -90",
+      "3 +40 | = +80 | အစ်ဝှစ် | 9:30 | နယူးကာဆယ် | = - | 3 -60",
+    ].join("\n");
+    assert.equal(countMatchTimeLines(localText, "local"), 2);
+  });
+
+  it("counts online fixtures by their time headers, not by every clock line", () => {
+    const onlineText = [
+      "[LEAGUE] Italy Serie A",
+      "[TIME] ပွဲချိန် : 13-12-2026 6:00 PM",
+      "လာဇီယို | ( blank ) | ရိုးမား | = -65",
+      "Over | 3 +10 | Under",
+      "[TIME] ပွဲချိန် : 13-12-2026 8:30 PM",
+      "အင်တာမီလန် | 2 +65 | တိုရီနို | ( blank )",
+      "Over | 3 -55 | Under",
+    ].join("\n");
+    assert.equal(countMatchTimeLines(onlineText, "online"), 2);
+  });
+
+  it("rejects a partial parse instead of accepting silently dropped rows", () => {
+    const ocr = ["a | 12:15 | b", "c | 12:15 | d", "e | 12:15 | f"].join("\n");
+    assert.equal(isCompleteScanResult([{}], ocr, "local"), false);
+    assert.equal(isCompleteScanResult([], ocr, "local"), false);
+    assert.equal(isCompleteScanResult([{}, {}, {}], ocr, "local"), true);
+    assert.equal(isCompleteScanResult([{}, {}], "no times here", "local"), true);
+  });
 });
 
 describe("parseOcrPipeText", () => {
@@ -288,6 +403,39 @@ describe("parseOcrPipeText", () => {
     assert.equal(rows[1].awayOdds, "= +80");
     assert.equal(rows[1].goalDown, "2 +80");
     assert.equal(rows[1].homeHasArrow, true);
+  });
+
+  it("accepts '( blank )' variants and dotted times from model output", () => {
+    const sample = [
+      "[LEAGUE] Italy Serie A",
+      "[TIME] ပွဲချိန် : 13-12-2026 6:00 PM",
+      "လာဇီယို | ( blank ) | ရိုးမား | = -65",
+      "Over | 3 +10 | Under",
+      "[TIME] ပွဲချိန် : 13-12-2026 8.30 PM",
+      "အင်တာမီလန် | ２＋６５ | တိုရီနို | (blank)",
+      "Over | 3 -55 | Under",
+    ].join("\n");
+
+    const rows = parseOcrPipeText(sample, "online");
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].awayOdds, "= -65");
+    assert.equal(rows[0].goalLine, "3 +10");
+    assert.equal(rows[1].handicap, "2 +65");
+    assert.equal(rows[1].goalLine, "3 -55");
+  });
+
+  it("treats a lone dash placeholder as an empty cell on local rows", () => {
+    const sample = [
+      "[LEAGUE] အင်္ဂလန် ပရီးမီးယားလိဂ်",
+      "3 +70 | 1 -70 | ဖူဟမ် | 9:30 | ဘရင်းဖို့ဒ် | 1 +50 | -",
+    ].join("\n");
+
+    const rows = parseOcrPipeText(sample, "local");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].goalLine, "3 +70");
+    assert.equal(rows[0].handicap, "1 -70");
+    assert.equal(rows[0].awayOdds, "1 +50");
+    assert.equal(rows[0].goalDown, "");
   });
 });
 
