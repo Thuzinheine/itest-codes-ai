@@ -2091,7 +2091,7 @@ export default function App() {
   const MIN_SCAN_IMAGE_WIDTH = 1600;
   // Vercel's serverless request body limit is 4.5 MB, and the image travels as
   // base64 inside JSON (+33%). Keep the encoded payload comfortably below it.
-  const MAX_SCAN_IMAGE_BYTES = 3_000_000;
+  const MAX_SCAN_IMAGE_BYTES = 2_200_000;
   // Cap canvas dimensions so extremely tall scrolling screenshots cannot stay
   // 1290x7000+ and trigger Vercel 413 payload errors or vision timeouts.
   const MAX_SCAN_CANVAS_SIDE = 4096;
@@ -2242,15 +2242,16 @@ export default function App() {
 
   const downscaleDataUrlForMode = (
     dataUrl: string | null,
-    mode: "fast" | "balanced" | "accurate"
+    mode: "fast" | "balanced" | "accurate",
+    sheetType: "local" | "online" = "local"
   ): Promise<string | null> => {
     if (!dataUrl || !/^data:image\/[a-z0-9.+-]+;base64,/i.test(dataUrl)) {
       return Promise.resolve(dataUrl);
     }
-    const maxSide = mode === "fast" ? 2000 : mode === "balanced" ? 2560 : 2800;
-    const minWidth = mode === "fast" ? 1280 : mode === "balanced" ? 1500 : 1600;
-    const quality = mode === "fast" ? 0.78 : mode === "balanced" ? 0.82 : 0.84;
-    const targetBytes = mode === "fast" ? 750_000 : mode === "balanced" ? 1_400_000 : 2_600_000;
+    const maxSide = mode === "fast" ? 2000 : 2560;
+    const minWidth = mode === "fast" ? 1280 : 1500;
+    const quality = mode === "fast" ? 0.76 : mode === "balanced" ? 0.78 : 0.8;
+    const targetBytes = mode === "fast" ? 750_000 : mode === "balanced" ? 1_300_000 : 1_800_000;
 
     return new Promise((resolve) => {
       const img = new Image();
@@ -2259,7 +2260,8 @@ export default function App() {
         const h = img.naturalHeight;
         const longestSide = Math.max(w, h);
         const needsResize = longestSide > maxSide;
-        if (!needsResize && dataUrl.length <= targetBytes) {
+        const shouldEnhance = sheetType === "local" && mode === "fast";
+        if (!needsResize && !shouldEnhance && dataUrl.length <= targetBytes) {
           resolve(dataUrl);
           return;
         }
@@ -2270,19 +2272,23 @@ export default function App() {
         if (longestSide * scale > MAX_SCAN_CANVAS_SIDE) {
           scale = MAX_SCAN_CANVAS_SIDE / longestSide;
         }
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.round(w * scale);
-        canvas.height = Math.round(h * scale);
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          resolve(dataUrl);
-          return;
-        }
-        ctx.imageSmoothingQuality = "high";
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-        const encode = (q: number) =>
+        const renderAndEncode = (drawScale: number, q: number) =>
           new Promise<string>((res, rej) => {
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round(w * drawScale));
+            canvas.height = Math.max(1, Math.round(h * drawScale));
+            const ctx = canvas.getContext("2d");
+            if (!ctx) {
+              rej(new Error("Canvas unavailable"));
+              return;
+            }
+            ctx.imageSmoothingQuality = "high";
+            if ("filter" in ctx) {
+              // Mild contrast boost makes faint Burmese glyphs, arrows, and minus signs
+              // crisper for Step 1 OCR while preserving original colors on betting screens.
+              ctx.filter = sheetType === "local" ? "contrast(1.16) saturate(1.04)" : "contrast(1.06)";
+            }
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
             canvas.toBlob(
               (blob) => {
                 if (!blob) {
@@ -2301,13 +2307,24 @@ export default function App() {
 
         void (async () => {
           try {
-            let best = await encode(quality);
-            for (const q of [0.72, 0.62]) {
+            let best = await renderAndEncode(scale, quality);
+            for (const q of [0.7, 0.6, 0.5]) {
               if (best.length <= MAX_SCAN_IMAGE_BYTES) break;
-              const next = await encode(q);
+              const next = await renderAndEncode(scale, q);
               if (next && next.length < best.length) best = next;
             }
-            resolve(best && best.length < dataUrl.length ? best : dataUrl);
+            // If a dense tall screenshot is still over the safe upload cap,
+            // shrink dimensions once more rather than sending an oversized raw file.
+            if (best.length > MAX_SCAN_IMAGE_BYTES) {
+              const shrunk = await renderAndEncode(scale * 0.82, 0.6);
+              if (shrunk && shrunk.length < best.length) best = shrunk;
+            }
+            const fitsCap = best && best.length <= MAX_SCAN_IMAGE_BYTES;
+            resolve(
+              best && (fitsCap ? shouldEnhance || best.length < dataUrl.length : best.length < dataUrl.length)
+                ? best
+                : dataUrl
+            );
           } catch {
             resolve(dataUrl);
           }
@@ -2319,38 +2336,78 @@ export default function App() {
   };
 
   const executeScan = async (image: string | null, text: string, type: "local" | "online") => {
-    const preparedImage = await downscaleDataUrlForMode(image, scanMode);
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 65_000);
+    const sendScanRequest = async (preparedImage: string | null, effectiveMode: "fast" | "balanced" | "accurate") => {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 58_000);
+      try {
+        return await apiFetch("/api/scan-sheet", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            image: preparedImage,
+            text,
+            type,
+            customApiKey: apiProvider === "openrouter" ? "" : geminiApiKey,
+            apiProvider,
+            ...(apiProvider === "openrouter"
+              ? { openRouterEntries: serializeOpenRouterConnections(openRouterConnections) }
+              : {}),
+            scanMode: effectiveMode,
+          }),
+          signal: controller.signal,
+        });
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    };
+
+    const isFetchDrop = (err: any) =>
+      err?.name !== "AbortError" &&
+      /failed to fetch|networkerror|load failed|network request failed/i.test(String(err?.message || err));
+
+    const preparedImage = await downscaleDataUrlForMode(image, scanMode, type);
     let response: Response;
     try {
-      response = await apiFetch("/api/scan-sheet", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          image: preparedImage,
-          text,
-          type,
-          customApiKey: apiProvider === "openrouter" ? "" : geminiApiKey,
-          apiProvider,
-          ...(apiProvider === "openrouter"
-            ? { openRouterEntries: serializeOpenRouterConnections(openRouterConnections) }
-            : {}),
-          scanMode,
-        }),
-        signal: controller.signal,
-      });
+      response = await sendScanRequest(preparedImage, scanMode);
     } catch (err: any) {
-      if (err?.name === "AbortError") {
+      if (isFetchDrop(err) && image) {
+        // One automatic retry with a smaller image & faster mode recovers from
+        // proxy payload drops or idle mobile connection resets without user friction.
+        try {
+          const compactImage = await downscaleDataUrlForMode(image, "fast", type);
+          response = await sendScanRequest(compactImage, scanMode === "accurate" ? "balanced" : scanMode);
+        } catch (retryErr: any) {
+          if (retryErr?.name === "AbortError") {
+            throw new Error(
+              language === "mm"
+                ? "Scan ဖတ်ချိန် ကျော်သွားပါသည် — Fast သို့မဟုတ် Balanced mode ဖြင့် ထပ်စမ်းကြည့်ပါ။"
+                : "Scan timed out — try Fast or Balanced mode."
+            );
+          }
+          if (isFetchDrop(retryErr)) {
+            throw new Error(
+              language === "mm"
+                ? "Server သို့ ချိတ်ဆက်မှု ပြတ်တောက်သွားပါသည် (ပုံဆိုဒ်ကြီးခြင်း သို့မဟုတ် လိုင်း/Server အချိန်ကြာခြင်းကြောင့်) — Fast သို့မဟုတ် Balanced mode ဖြင့် ထပ်စမ်းပါ။"
+                : "Connection to server dropped (payload too large or slow response) — try Fast or Balanced mode."
+            );
+          }
+          throw retryErr;
+        }
+      } else if (err?.name === "AbortError") {
         throw new Error(
           language === "mm"
-            ? "Scan ဖတ်ချိန် ၆၅ စက္ကန့် ကျော်သွားပါသည် — Fast mode သို့ ပြောင်းစမ်းပါ သို့မဟုတ် ထပ်မံကြိုးစားပါ။"
-            : "Scan timed out after 65s — try Fast mode or retry."
+            ? "Scan ဖတ်ချိန် ကျော်သွားပါသည် — Fast သို့မဟုတ် Balanced mode ဖြင့် ထပ်စမ်းကြည့်ပါ။"
+            : "Scan timed out — try Fast or Balanced mode."
         );
+      } else if (isFetchDrop(err)) {
+        throw new Error(
+          language === "mm"
+            ? "Server သို့ ချိတ်ဆက်မှု ပြတ်တောက်သွားပါသည် — အင်တာနက်လိုင်းကို စစ်ပြီး ထပ်စမ်းကြည့်ပါ။"
+            : "Connection to server dropped — check your connection and retry."
+        );
+      } else {
+        throw err;
       }
-      throw err;
-    } finally {
-      window.clearTimeout(timeout);
     }
     const { data, raw } = await readJson(response);
     if (!data) throw new Error(describeBadResponse(response, raw));

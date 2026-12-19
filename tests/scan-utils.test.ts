@@ -7,6 +7,7 @@ import {
   parseApiKeys,
   parseJsonStrict,
   parseModelList,
+  parseOcrPipeText,
   stripStrayWeekday,
   teamNameKey,
 } from "../lib/scan-utils.ts";
@@ -184,3 +185,109 @@ describe("normalizeScannedMatches", () => {
     assert.equal(rows[0].underOdds, "");
   });
 });
+
+describe("parseOcrPipeText", () => {
+  it("parses dense Burmese local odds sheets including separate arrow cells, blank G cells, and special tokens", () => {
+    const sample = [
+      "( 12.12.2026 ) စနေနေ့",
+      "G ↑ | Body | | Home | Time | Away | | Body | G ↓",
+      "[LEAGUE] အင်္ဂလန် ပရီးမီးယားလိဂ်",
+      "3 +70 | = +40 | | ဖူဟမ် | 9:30 | ဘရင်းဖို့ဒ် | ↑ | = -60 | 3 -90",
+      "3 +40 | = +80 | | အစ်ဝှစ် | 9:30 | နယူးကာဆယ် | ↑ | = - | 3 -60",
+      "3 +20 | 1 +90 | ↑ လီဗာပူး | 9:30 | လိဒ် | = +90 | 3 -40",
+      "[LEAGUE] ပြင်သစ်လီဂူး",
+      "3 +90 | = -20 | ↑ လီဟာဗရီ | 2:15 | လီမန်း | = = | 2 +90",
+      "[LEAGUE] ဂျာမန် ဘွန်ဒက်လီဂါ - 2",
+      "(blank) | 2 +80 | ↑ ဟာသာဘာလင် | 6:30 | ဒမ်းစတက် | 2 - | (blank)",
+      "[LEAGUE] အင်္ဂလန် ချန်ပီယံရှစ်",
+      "3 +50 | 1 +50 | ↑ရှက်ဖီး Utd | 9:30 | ဘန်လေ | 1 -70 | 3 -70",
+      "[LEAGUE] ပေါ်တူဂီလိဂ်",
+      "3 +90 | 1 -80 | ဗီစင်တီ | 3:00am | စပိုတင်းလစ္စဘွန်း | ↑ 1 +60 | 2 +90",
+    ].join("\n");
+
+    const rows = parseOcrPipeText(sample, "local");
+    assert.equal(rows.length, 7);
+
+    assert.equal(rows[0].league, "အင်္ဂလန် ပရီးမီးယားလိဂ်");
+    assert.equal(rows[0].homeTeam, "ဖူဟမ်");
+    assert.equal(rows[0].awayTeam, "ဘရင်းဖို့ဒ်");
+    assert.equal(rows[0].handicap, "= +40");
+    assert.equal(rows[0].awayOdds, "= -60");
+    assert.equal(rows[0].goalLine, "3 +70");
+    assert.equal(rows[0].goalDown, "3 -90");
+    assert.equal(rows[0].awayHasArrow, true);
+    assert.equal(rows[0].homeHasArrow, false);
+
+    assert.equal(rows[1].awayOdds, "= -");
+    assert.equal(rows[1].awayHasArrow, true);
+
+    assert.equal(rows[2].homeTeam, "လီဗာပူး");
+    assert.equal(rows[2].homeHasArrow, true);
+    assert.equal(rows[2].awayHasArrow, false);
+
+    assert.equal(rows[3].awayOdds, "= =");
+    assert.equal(rows[4].goalLine, "");
+    assert.equal(rows[4].goalDown, "");
+    assert.equal(rows[4].handicap, "2 +80");
+    assert.equal(rows[4].awayOdds, "2 -");
+
+    assert.equal(rows[5].homeTeam, "ရှက်ဖီး Utd");
+    assert.equal(rows[5].homeHasArrow, true);
+
+    assert.equal(rows[6].time, "3:00am");
+    assert.equal(rows[6].awayOdds, "1 +60");
+    assert.equal(rows[6].awayHasArrow, true);
+  });
+
+  it("parses online screenshot pipe lines and keeps far-right = -65 in awayOdds", () => {
+    const sample = [
+      "[LEAGUE] Italy Serie A",
+      "[TIME] ပွဲချိန် : 13-12-2026 6:00 PM",
+      "လာဇီယို | (blank) | ရိုးမား | = -65",
+      "Over | 3 +10 | Under",
+      "[TIME] ပွဲချိန် : 13-12-2026 8:30 PM",
+      "အင်တာမီလန် | 2 +65 | တိုရီနို | (blank)",
+      "Over | 3 -55 | Under",
+    ].join("\n");
+
+    const rows = parseOcrPipeText(sample, "online");
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].league, "Italy Serie A");
+    assert.equal(rows[0].time, "6:00 PM");
+    assert.equal(rows[0].handicap, "");
+    assert.equal(rows[0].awayOdds, "= -65");
+    assert.equal(rows[0].awayHasArrow, true);
+    assert.equal(rows[0].goalLine, "3 +10");
+    assert.equal(rows[0].goalDown, "");
+
+    assert.equal(rows[1].handicap, "2 +65");
+    assert.equal(rows[1].awayOdds, "");
+    assert.equal(rows[1].homeHasArrow, true);
+    assert.equal(rows[1].goalLine, "3 -55");
+  });
+
+  it("recovers goalLine when Body1 '= -' is dropped and G↑ slides into handicap", () => {
+    const sample = [
+      "[LEAGUE] ဂျာမန် ဘွန်ဒက်လီဂါ - 2",
+      "(blank) | 3 = | ↑ဘရက်ချက်ဗီ | 6:30 | ကာရူးဟီ | = +80 | 3 -20",
+      "[LEAGUE] ပေါ်တူဂီလိဂ်",
+      "(blank) | 2 - | ↑မာရီတိုမို | 12:30 | ရိုယ့်အေ | = +80 | 2 +80",
+    ].join("\n");
+
+    const rows = parseOcrPipeText(sample, "local");
+    assert.equal(rows.length, 2);
+
+    assert.equal(rows[0].goalLine, "3 =");
+    assert.equal(rows[0].handicap, "");
+    assert.equal(rows[0].awayOdds, "= +80");
+    assert.equal(rows[0].goalDown, "3 -20");
+    assert.equal(rows[0].homeHasArrow, true);
+
+    assert.equal(rows[1].goalLine, "2 -");
+    assert.equal(rows[1].handicap, "");
+    assert.equal(rows[1].awayOdds, "= +80");
+    assert.equal(rows[1].goalDown, "2 +80");
+    assert.equal(rows[1].homeHasArrow, true);
+  });
+});
+

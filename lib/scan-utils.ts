@@ -289,3 +289,241 @@ export function normalizeScannedMatches(
     };
   });
 }
+
+const PIPE_BLANK_RE = /^(?:\(blank\)|blank|empty|n\/a|none|—|–)$/i;
+const PIPE_ARROW_RE = /[↑▲^⇧⬆]/g;
+const PIPE_TIME_RE = /^\d{1,2}:\d{2}(?:\s*(?:am|pm))?$/i;
+const PIPE_ODDS_RE = /^(?:=|\d{1,2})\s*(?:[+\-=]\s*(?:\d{1,3}|=)?)$|^=$/;
+const PIPE_DATE_LINE_RE = /^\s*\(?\s*\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\s*\)?/;
+
+function cleanPipeCell(raw: string): string {
+  const val = String(raw ?? "")
+    .replace(/\u2212/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!val || PIPE_BLANK_RE.test(val)) return "";
+  return val;
+}
+
+function stripArrowAndFlag(raw: string): { text: string; hasArrow: boolean } {
+  const hasArrow = PIPE_ARROW_RE.test(raw);
+  PIPE_ARROW_RE.lastIndex = 0;
+  const text = raw.replace(PIPE_ARROW_RE, "").replace(/\s+/g, " ").trim();
+  return { text, hasArrow };
+}
+
+function looksLikeHeaderLine(cells: string[]): boolean {
+  const joined = cells.join(" ").toLowerCase();
+  if (/^g\s*[↑↓]?\b/.test(joined) && /\bbody\b/.test(joined)) return true;
+  if (cells.length === 1 && PIPE_DATE_LINE_RE.test(cells[0])) return true;
+  return false;
+}
+
+/**
+ * Deterministically parses Step 1 plain-text OCR pipe lines into normalized
+ * match rows in <1ms without making a second slow LLM JSON-generation call.
+ * Uses the central match-time cell as an anchor for local sheets so blank
+ * G↑/G↓ cells or extra narrow arrow columns never shift odds columns.
+ */
+export function parseOcrPipeText(
+  rawText: string,
+  sheetType: "local" | "online"
+): ScannedMatchRow[] {
+  const cleaned = String(rawText ?? "")
+    .replace(/^```[a-z]*\s*/i, "")
+    .replace(/\s*```\s*$/, "")
+    .replace(/\r/g, "");
+  if (!cleaned.trim()) return [];
+
+  const lines = cleaned.split("\n").map((l) => l.trim()).filter(Boolean);
+  let currentLeague = "";
+  let currentTime = "";
+  const drafts: Array<Record<string, any>> = [];
+
+  if (sheetType === "local") {
+    for (const line of lines) {
+      const leagueMatch = line.match(/^\[?\s*league\s*\]?\s*[:\-]?\s*(.+)$/i);
+      if (leagueMatch) {
+        currentLeague = leagueMatch[1].trim();
+        continue;
+      }
+
+      if (!line.includes("|")) {
+        const plain = line.replace(PIPE_ARROW_RE, "").trim();
+        if (plain && !PIPE_DATE_LINE_RE.test(plain) && !/^g\s*[↑↓]/i.test(plain) && plain.length <= 80) {
+          currentLeague = plain;
+        }
+        continue;
+      }
+
+      const cells = line.split("|").map(cleanPipeCell);
+      if (looksLikeHeaderLine(cells)) continue;
+
+      // Locate the central time cell (anchor between left/home and right/away).
+      const timeIdx = cells.findIndex((c, idx) => idx >= 1 && idx <= cells.length - 2 && PIPE_TIME_RE.test(c));
+      if (timeIdx === -1) continue;
+
+      const time = cells[timeIdx];
+      const leftCells = cells.slice(0, timeIdx);
+      const rightCells = cells.slice(timeIdx + 1);
+
+      let homeHasArrow = false;
+      let awayHasArrow = false;
+      let homeTeam = "";
+      let awayTeam = "";
+      let handicap = "";
+      let awayOdds = "";
+      let goalLine = "";
+      let goalDown = "";
+
+      // Parse LEFT side: [G↑?, Body1, arrow?, HomeTeam] (trailing blanks ignored).
+      const leftNonEmpty: string[] = [];
+      for (let i = 0; i < leftCells.length; i += 1) {
+        const c = leftCells[i];
+        if (!c) continue;
+        const { text, hasArrow } = stripArrowAndFlag(c);
+        if (hasArrow) homeHasArrow = true;
+        if (text) leftNonEmpty.push(text);
+      }
+      if (leftNonEmpty.length === 0) continue;
+      // Home team is the rightmost non-odds cell on the left side.
+      homeTeam = leftNonEmpty.pop() || "";
+      const leftOdds = leftNonEmpty.filter((t) => PIPE_ODDS_RE.test(t));
+      if (leftOdds.length >= 2) {
+        handicap = leftOdds[leftOdds.length - 1];
+        goalLine = leftOdds[leftOdds.length - 2];
+      } else if (leftOdds.length === 1) {
+        // When only one number is left of Home, check whether column 0 was blank
+        // (i.e. blank G↑, Body1 filled) — Body1 is always present on local sheets.
+        handicap = leftOdds[0];
+        if (leftCells.length >= 3 && leftCells[0] && !leftCells[1] && PIPE_ODDS_RE.test(stripArrowAndFlag(leftCells[0]).text)) {
+          goalLine = handicap;
+          handicap = "";
+        }
+      }
+
+      // Parse RIGHT side: [AwayTeam, arrow?, Body2, G↓?] (leading blanks ignored).
+      const rightNonEmpty: string[] = [];
+      for (let i = 0; i < rightCells.length; i += 1) {
+        const c = rightCells[i];
+        if (!c) continue;
+        const { text, hasArrow } = stripArrowAndFlag(c);
+        if (hasArrow) awayHasArrow = true;
+        if (text) rightNonEmpty.push(text);
+      }
+      if (rightNonEmpty.length === 0) continue;
+      awayTeam = rightNonEmpty.shift() || "";
+      const rightOdds = rightNonEmpty.filter((t) => PIPE_ODDS_RE.test(t));
+      if (rightOdds.length >= 2) {
+        awayOdds = rightOdds[0];
+        goalDown = rightOdds[1];
+      } else if (rightOdds.length === 1) {
+        awayOdds = rightOdds[0];
+      }
+
+      if (!homeTeam || !awayTeam || PIPE_ODDS_RE.test(homeTeam) || PIPE_ODDS_RE.test(awayTeam)) {
+        continue;
+      }
+
+      // Mathematical Burmese-sheet guard: if Body1 (e.g. "= -") was dropped by OCR
+      // and G↑ slid into handicap (e.g. "3 =" with awayOdds "= +80" and goalDown "3 -20"),
+      // move it back to goalLine where it belongs.
+      if (!goalLine && handicap && awayOdds && goalDown) {
+        const baseOf = (tok: string): number | null => {
+          const m = tok.match(/^(=|\d{1,2})(?:\s|[+\-=]|$)/);
+          if (!m) return null;
+          return m[1] === "=" ? 0 : Number(m[1]);
+        };
+        const hBase = baseOf(handicap);
+        const aBase = baseOf(awayOdds);
+        const gdBase = baseOf(goalDown);
+        if (
+          hBase !== null &&
+          aBase !== null &&
+          gdBase !== null &&
+          Math.abs(hBase - aBase) >= 2 &&
+          Math.abs(hBase - gdBase) <= 1
+        ) {
+          goalLine = handicap;
+          handicap = "";
+        }
+      }
+
+      drafts.push({
+        league: currentLeague,
+        time,
+        homeTeam,
+        awayTeam,
+        handicap,
+        awayOdds,
+        homeHasArrow,
+        awayHasArrow,
+        goalLine,
+        goalDown,
+      });
+    }
+  } else {
+    for (const line of lines) {
+      const leagueMatch = line.match(/^\[?\s*league\s*\]?\s*[:\-]?\s*(.+)$/i);
+      if (leagueMatch) {
+        currentLeague = leagueMatch[1].trim();
+        continue;
+      }
+      const timeMatch = line.match(/^\[?\s*time\s*\]?\s*[:\-]?\s*(.+)$/i);
+      if (timeMatch) {
+        currentTime = cleanClockOnly(timeMatch[1].trim());
+        continue;
+      }
+      if (!line.includes("|")) {
+        if (/ပွဲချိန်/.test(line)) {
+          currentTime = cleanClockOnly(line);
+        } else if (line.length <= 80 && !/^(over|under)$/i.test(line)) {
+          currentLeague = line;
+        }
+        continue;
+      }
+
+      const cells = line.split("|").map(cleanPipeCell);
+      if (cells.length >= 2 && /^over$/i.test(cells[0])) {
+        const last = drafts[drafts.length - 1];
+        if (last) {
+          const val = cells.slice(1).find((c) => c && !/^under$/i.test(c)) || "";
+          if (val) {
+            last.goalLine = val;
+            last.overOdds = val;
+          }
+        }
+        continue;
+      }
+
+      if (cells.length >= 3) {
+        const homeTeam = cells[0] || "";
+        const middle = cells[1] || "";
+        const awayTeam = cells[2] || "";
+        const farRight = cells[3] || "";
+        if (!homeTeam || !awayTeam || /^over$/i.test(homeTeam) || /^under$/i.test(awayTeam)) {
+          continue;
+        }
+        const hasMiddle = Boolean(middle && PIPE_ODDS_RE.test(middle));
+        const hasRight = Boolean(farRight && PIPE_ODDS_RE.test(farRight));
+        drafts.push({
+          league: currentLeague,
+          time: currentTime,
+          homeTeam,
+          awayTeam,
+          handicap: hasMiddle ? middle : "",
+          awayOdds: !hasMiddle && hasRight ? farRight : hasRight ? farRight : "",
+          homeHasArrow: hasMiddle && !hasRight,
+          awayHasArrow: hasRight && !hasMiddle,
+          goalLine: "",
+          goalDown: "",
+          overOdds: "",
+          underOdds: "",
+        });
+      }
+    }
+  }
+
+  return normalizeScannedMatches(drafts, sheetType);
+}
+

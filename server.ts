@@ -9,6 +9,7 @@ import { loadRegistry } from "./lib/team-names.ts";
 import {
   normalizeScannedMatches,
   parseJsonStrict as parseJsonStrictCore,
+  parseOcrPipeText,
   teamNameKey,
 } from "./lib/scan-utils.ts";
 import {
@@ -605,10 +606,10 @@ const SCAN_MODE_PRESETS: Record<
     runNameCheck: true,
   },
   accurate: {
-    models: ["gemini-4-hydrogen", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"],
-    thinkingLevel: "medium",
+    models: ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+    thinkingLevel: "low",
     fastFallback: true,
-    hedgeMs: 16000,
+    hedgeMs: 7000,
     runNameCheck: true,
   },
 };
@@ -683,6 +684,16 @@ async function callGeminiModel(
     return await Promise.race([request, deadline]);
   } catch (err: any) {
     if (err?.status === 504) throw err;
+    // Defensive fallback if an older/custom Gemini model rejects mediaResolution.
+    const st = Number(err?.status ?? err?.code);
+    if (
+      st === 400 &&
+      config.mediaResolution &&
+      /media.?resolution/i.test(String(err?.message || err))
+    ) {
+      const { mediaResolution: _ignored, ...fallbackConfig } = config;
+      return await ai.models.generateContent({ ...params, model, config: fallbackConfig });
+    }
     // A network failure keeps its real cause so the chain can tell a dead
     // connection (DHCP wake-up, VPN reconnect) apart from a provider error, and
     // can fail fast instead of walking every model.
@@ -2661,15 +2672,52 @@ CRITICAL ACCURACY RULES:
        *  time and team names, so each layout gets its own instructions. */
       const prompt = sheetType === "online" ? onlinePrompt : localPrompt;
 
+      // Step 1 ("စာကူးသမား"): dedicated verbatim plain-text transcription with NO
+      // JSON schema overhead so the model focuses purely on reading glyphs, digits,
+      // arrows, and column positions accurately and quickly.
+      const ocrLocalPrompt = `Copy EVERY line of text from this printed Burmese football odds sheet verbatim into plain text.
+Do NOT output JSON, markdown fences, or explanations.
+Skip top date banners like "( 12.12.2026 ) စနေနေ့" and column header rows like "G ↑ | Body | ... | Body | G ↓".
+CRITICAL SCRIPT RULE: Every non-English character on this sheet is MYANMAR / BURMESE Unicode (U+1000–U+109F). NEVER output Khmer, Thai, Lao, or Devanagari characters.
+CRITICAL ACCURACY RULE: Read ONLY the exact printed glyphs — do NOT guess or substitute a more famous club name (never swap an unfamiliar club name for Monaco, Bournemouth, Millwall, etc.).
+Preserve exact Burmese spelling, English letters (e.g. "PSG", "QPR", "Utd", "RB လစ်ဇီ", "RAAL", "B", "RC"), digits, "=", "+", "-", "am/pm" (e.g. "3:00am"), and the "↑" arrow symbol.
+Read strictly top to bottom, left to right. Use " | " between columns.
+Put each league header on its own line starting with: [LEAGUE] <exact league name>
+Put each match on ONE line in this exact 7-column order (write (blank) if a cell such as G↑ or G↓ is empty):
+G↑ | Body1 | HomeTeam | Time | AwayTeam | Body2 | G↓
+DO NOT SKIP short two-symbol Body1 odds like "= -", "= =", "1 =", "2 -", "3 =", "4 -" right next to G↑ — never slide G↑ into Body1.
+Check the narrow vertical arrow gap immediately left of EVERY HomeTeam AND immediately right of EVERY AwayTeam for "↑", and keep "↑" attached to whichever side it is printed on (e.g. "↑စတုဂတ်", "↑လီဗာပူး", "↑= -60", "↑1 +60").
+Preserve zero-water values verbatim (e.g. "= =", "= -", "4 -", "3 -", "1 =", "3 =").
+Copy every match row from top to bottom. Do not skip any row or recalculate any number.`;
+
+      const ocrOnlinePrompt = `Copy EVERY fixture from this betting-screen screenshot verbatim into plain text.
+Do NOT output JSON, markdown fences, or explanations.
+Preserve exact Burmese spelling, English letters, digits, "=", "+", "-".
+Put each league header on its own line starting with: [LEAGUE] <exact league name>
+For each fixture, output these lines verbatim (write (blank) for an empty price slot so position is preserved):
+[TIME] <exact time text>
+<LeftHomeTeam> | <MiddleBodyPriceOrBlank> | <RightAwayTeam> | <FarRightBodyPriceOrBlank>
+Over | <GoalLineValue> | Under
+Never strip "=" from "= -65". Copy every fixture from top to bottom. Do not skip any row.`;
+
+      const ocrPrompt = sheetType === "online" ? ocrOnlinePrompt : ocrLocalPrompt;
+      const buildTextParsePrompt = (copiedText: string) =>
+        `${prompt}\n\nTRANSCRIBED TEXT FROM THE IMAGE (Step 1 OCR output — use this text directly and preserve every spelling, digit, sign, and arrow verbatim):\n---\n${copiedText}\n---${text && text.trim() ? `\n\nAdditional ${sheetType.toUpperCase()} notes:\n${text}` : ""}`;
+
       let rawResponseText = "";
+      let extractedOcrText = "";
+      let usedPipeline: "two-step-fast" | "two-step" | "single-pass" = "single-pass";
       let parallelNameCheckPromise: Promise<Map<number, { homeTeam: string; awayTeam: string }> | null> | null = null;
 
       const totalScanBudgetMs = Number(
-        process.env.SCAN_TIMEOUT_MS || (process.env.VERCEL ? 50000 : 55000)
+        process.env.SCAN_TIMEOUT_MS || (process.env.VERCEL ? 45000 : 50000)
       );
       const nameCheckMs = Number(process.env.NAME_CHECK_TIMEOUT_MS || 18000);
       const shouldRunNameCheck = sheetType === "local" && Boolean(image) && preset.runNameCheck && nameCheckMs > 0;
-      const mainScanBudgetMs = totalScanBudgetMs;
+      const step1BudgetMs =
+        mode === "accurate"
+          ? Math.min(Math.floor(totalScanBudgetMs * 0.72), 34_000)
+          : Math.min(Math.floor(totalScanBudgetMs * 0.58), 26_000);
 
       if (apiProvider === "openrouter") {
         const openRouterConnections = resolveOpenRouterConnections(req.body);
@@ -2680,77 +2728,169 @@ CRITICAL ACCURACY RULES:
         }
 
         const chosenModel = openRouterConnections[0].model;
-        const contentParts: any[] = [{ type: "text", text: prompt }];
-        if (image) {
-          contentParts.push({ type: "image_url", image_url: { url: image } });
-        }
-        if (text && text.trim()) {
-          contentParts.push({ type: "text", text: `${sheetType.toUpperCase()} text notes:\n${text}` });
-        }
-
-        // Keep accurate timeout below the total budget so fallback models still
-        // get a chance if the primary reasoning model stalls.
         const openRouterCallTimeoutMs = mode === "fast" ? 16_000 : mode === "balanced" ? 25_000 : 30_000;
         const openRouterMaxTokens = mode === "fast" ? 6144 : 8192;
-        // The extra name-check call spends another request, so skip it when
-        // every saved connection is on a free-tier model.
+        // Two-step and extra name-check spend additional requests, so keep
+        // free-only OpenRouter connections on single-pass to save tight RPM limits.
         const hasMeteredConnection = openRouterConnections.some(
           (connection) => !isFreeOpenRouterModel(connection.model)
         );
-        if (shouldRunNameCheck && image && hasMeteredConnection) {
-          parallelNameCheckPromise = callOpenRouter(
+
+        if (image && hasMeteredConnection) {
+          try {
+            const step1StartedAt = Date.now();
+            const ocrContent: any[] = [
+              { type: "text", text: ocrPrompt },
+              { type: "image_url", image_url: { url: image } },
+            ];
+            const copied = await callOpenRouter(
+              openRouterConnections,
+              [
+                {
+                  role: "system",
+                  content: "You are a fast, exact OCR transcriber. Copy text verbatim in plain text only — no JSON, no commentary.",
+                },
+                { role: "user", content: ocrContent },
+              ],
+              "low",
+              {
+                timeoutMs: Math.min(openRouterCallTimeoutMs, step1BudgetMs),
+                totalBudgetMs: step1BudgetMs,
+                jsonMode: false,
+                maxTokens: 4096,
+              }
+            );
+            const cleanedOcr = String(copied || "").trim();
+            if (cleanedOcr.length >= 20) {
+              extractedOcrText = cleanedOcr;
+              const ocrMs = Date.now() - step1StartedAt;
+              const localParseStartedAt = Date.now();
+              const fastRows = parseOcrPipeText(cleanedOcr, sheetType);
+              if (fastRows.length > 0) {
+                rawResponseText = JSON.stringify({ scannedMatches: fastRows });
+                usedPipeline = "two-step-fast";
+                console.log(
+                  `[scan ${sheetType}/${mode}] 2-step-fast openrouter (${chosenModel}) ok: ` +
+                    `ocr=${ocrMs}ms, localParse=${Date.now() - localParseStartedAt}ms, rows=${fastRows.length}`
+                );
+              } else {
+                const remainingForStep2 = totalScanBudgetMs - (Date.now() - scanStartedAt);
+                if (remainingForStep2 >= 6000) {
+                  const step2StartedAt = Date.now();
+                  const parsedJsonText = await callOpenRouter(
+                    openRouterConnections,
+                    [
+                      {
+                        role: "system",
+                        content: "You convert transcribed football odds-sheet text into strict JSON. Output ONLY valid JSON.",
+                      },
+                      { role: "user", content: buildTextParsePrompt(cleanedOcr) },
+                    ],
+                    "low",
+                    {
+                      timeoutMs: Math.min(20_000, remainingForStep2),
+                      totalBudgetMs: remainingForStep2,
+                      jsonMode: true,
+                      maxTokens: openRouterMaxTokens,
+                    }
+                  );
+                  const candidate = parseJsonStrict(parsedJsonText, `${sheetType} step2 text parse`);
+                  const rows = normalizeScannedMatches(candidate?.scannedMatches, sheetType);
+                  if (rows.length > 0) {
+                    rawResponseText = JSON.stringify({ scannedMatches: rows });
+                    usedPipeline = "two-step";
+                    console.log(
+                      `[scan ${sheetType}/${mode}] 2-step openrouter (${chosenModel}) ok: ` +
+                        `ocr=${ocrMs}ms, parse=${Date.now() - step2StartedAt}ms, rows=${rows.length}`
+                    );
+                  }
+                }
+              }
+            }
+          } catch (twoStepErr: any) {
+            const st = Number(twoStepErr?.status ?? twoStepErr?.code);
+            if (twoStepErr?.fatal || twoStepErr?.network || st === 401 || st === 403 || st === 429) {
+              throw twoStepErr;
+            }
+            console.warn(
+              `[scan ${sheetType}/${mode}] openrouter 2-step fallback to single-pass:`,
+              String(twoStepErr?.message || twoStepErr).slice(0, 180)
+            );
+          }
+        }
+
+        if (!rawResponseText) {
+          const remainingBudget = totalScanBudgetMs - (Date.now() - scanStartedAt);
+          if (remainingBudget < 5000) {
+            throw new Error(`Scan exceeded ${Math.round(totalScanBudgetMs / 1000)}s. Please try again.`);
+          }
+          const contentParts: any[] = [{ type: "text", text: prompt }];
+          if (image) {
+            contentParts.push({ type: "image_url", image_url: { url: image } });
+          }
+          if (text && text.trim()) {
+            contentParts.push({ type: "text", text: `${sheetType.toUpperCase()} text notes:\n${text}` });
+          }
+
+          if (shouldRunNameCheck && image && hasMeteredConnection && !extractedOcrText) {
+            parallelNameCheckPromise = callOpenRouter(
+              openRouterConnections,
+              [
+                {
+                  role: "system",
+                  content: "You read team-name cells from a Burmese football odds sheet. Output ONLY valid JSON.",
+                },
+                {
+                  role: "user",
+                  content: [
+                    { type: "text", text: localNamesPrompt },
+                    { type: "image_url", image_url: { url: image } },
+                  ],
+                },
+              ],
+              "low",
+              { timeoutMs: Math.min(nameCheckMs, 16_000), totalBudgetMs: Math.min(nameCheckMs + 4000, 22_000), maxTokens: 4096 }
+            )
+              .then((nameRaw) => {
+                const nameParsed = parseJsonStrict(nameRaw, "local name check");
+                const alt = new Map<number, { homeTeam: string; awayTeam: string }>();
+                if (Array.isArray(nameParsed?.names)) {
+                  nameParsed.names.forEach((entry: any) => {
+                    const idx = Number(entry?.index);
+                    if (Number.isInteger(idx) && idx >= 0) {
+                      alt.set(idx, {
+                        homeTeam: String(entry?.homeTeam ?? "").trim(),
+                        awayTeam: String(entry?.awayTeam ?? "").trim(),
+                      });
+                    }
+                  });
+                }
+                return alt.size > 0 ? alt : null;
+              })
+              .catch((nameErr: any) => {
+                console.warn("[scan/openrouter] parallel name check skipped:", String(nameErr?.message || nameErr).slice(0, 200));
+                return null;
+              });
+          }
+
+          rawResponseText = await callOpenRouter(
             openRouterConnections,
             [
               {
                 role: "system",
-                content: "You read team-name cells from a Burmese football odds sheet. Output ONLY valid JSON.",
+                content: "You are an expert OCR parser for football odds sheets. Output ONLY valid JSON.",
               },
-              {
-                role: "user",
-                content: [
-                  { type: "text", text: localNamesPrompt },
-                  { type: "image_url", image_url: { url: image } },
-                ],
-              },
+              { role: "user", content: contentParts },
             ],
-            "low",
-            { timeoutMs: Math.min(nameCheckMs, 16_000), totalBudgetMs: Math.min(nameCheckMs + 4000, 22_000), maxTokens: 4096 }
-          )
-            .then((nameRaw) => {
-              const nameParsed = parseJsonStrict(nameRaw, "local name check");
-              const alt = new Map<number, { homeTeam: string; awayTeam: string }>();
-              if (Array.isArray(nameParsed?.names)) {
-                nameParsed.names.forEach((entry: any) => {
-                  const idx = Number(entry?.index);
-                  if (Number.isInteger(idx) && idx >= 0) {
-                    alt.set(idx, {
-                      homeTeam: String(entry?.homeTeam ?? "").trim(),
-                      awayTeam: String(entry?.awayTeam ?? "").trim(),
-                    });
-                  }
-                });
-              }
-              return alt.size > 0 ? alt : null;
-            })
-            .catch((nameErr: any) => {
-              console.warn("[scan/openrouter] parallel name check skipped:", String(nameErr?.message || nameErr).slice(0, 200));
-              return null;
-            });
-        }
-
-        rawResponseText = await callOpenRouter(
-          openRouterConnections,
-          [
+            openRouterEffort,
             {
-              role: "system",
-              content: "You are an expert OCR parser for football odds sheets. Output ONLY valid JSON.",
-            },
-            { role: "user", content: contentParts },
-          ],
-          openRouterEffort,
-          { timeoutMs: openRouterCallTimeoutMs, totalBudgetMs: mainScanBudgetMs, maxTokens: openRouterMaxTokens }
-        );
-        console.log(`[scan ${sheetType}/${mode}] completed via ${apiProvider} (${chosenModel}) in ${Date.now() - scanStartedAt}ms`);
+              timeoutMs: Math.min(openRouterCallTimeoutMs, remainingBudget),
+              totalBudgetMs: remainingBudget,
+              maxTokens: openRouterMaxTokens,
+            }
+          );
+          console.log(`[scan ${sheetType}/${mode}] completed via ${apiProvider} single-pass (${chosenModel}) in ${Date.now() - scanStartedAt}ms`);
+        }
       } else {
         const geminiKeys = resolveGeminiKeys(customApiKey);
         if (geminiKeys.length === 0) {
@@ -2759,121 +2899,248 @@ CRITICAL ACCURACY RULES:
           });
         }
 
-        const contents: any[] = [{ text: prompt }];
-
-        if (image) {
-          const mimeMatch = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
-          const base64Data = image.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "");
-          contents.push({
-            inlineData: {
-              mimeType: mimeMatch ? mimeMatch[1] : "image/png",
-              data: base64Data,
-            },
-          });
-          contents.push({ text: `[Above is ${sheetType.toUpperCase()} ODDS SHEET]` });
-        }
-
-        if (text && text.trim()) {
-          contents.push({ text: `${sheetType.toUpperCase()} text notes:\n${text}` });
-        }
-
         // Per-sheet preset chain first, then whatever else the key can reach.
         const availableModels = getGeminiModelChain();
         const geminiModelChain = [
           ...preset.models.filter((m) => availableModels.includes(m)),
           ...availableModels.filter((m) => !preset.models.includes(m)),
         ];
+        const fastTextModels = getTeamNameModelChain();
 
-        // Fire second-pass team-name check concurrently in balanced/accurate modes
-        // so it finishes alongside the main OCR pass instead of adding sequential wait.
-        if (shouldRunNameCheck && image) {
+        // 2-Step OCR -> Table Parse on Gemini image scans:
+        // Step 1 extracts crisp plain text (no JSON schema / minimal thinking).
+        // Step 2 structures that plain text into JSON with ZERO image tokens.
+        if (image) {
           const mimeMatch = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
-          const nameContents: any[] = [
-            { text: localNamesPrompt },
-            {
+          const base64Data = image.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "");
+          const ocrImagePart = {
+            inlineData: {
+              mimeType: mimeMatch ? mimeMatch[1] : "image/png",
+              data: base64Data,
+            },
+          };
+          // Keep strong non-lite vision models ahead of flash-lite in accurate mode
+          // so tiny Burmese diacritics, ↑ arrows, and "= -" cells are read sharply.
+          const nonLiteModels = geminiModelChain.filter((m) => !/flash-lite/i.test(m));
+          const liteModels = geminiModelChain.filter((m) => /flash-lite/i.test(m));
+          const ocrModels =
+            mode === "accurate"
+              ? [...nonLiteModels, ...liteModels]
+              : mode === "balanced"
+              ? geminiModelChain
+              : fastTextModels;
+          const ocrThinkingLevel = mode === "accurate" ? "low" : "minimal";
+
+          try {
+            const step1StartedAt = Date.now();
+            const ocrResponse = await callGeminiWithKeys(
+              geminiKeys,
+              {
+                contents: {
+                  parts: [
+                    { text: ocrPrompt },
+                    ocrImagePart,
+                    { text: `[Above is ${sheetType.toUpperCase()} ODDS SHEET]` },
+                  ],
+                },
+                config: {
+                  maxOutputTokens: 8192,
+                  ...(mode !== "fast" ? { mediaResolution: "MEDIA_RESOLUTION_HIGH" as any } : {}),
+                  systemInstruction:
+                    "You are a fast, exact OCR transcriber for Burmese football odds sheets. Every non-English character is Myanmar Unicode (U+1000–U+109F). Copy text verbatim in plain text only — no JSON, no markdown fences, no commentary.",
+                },
+              },
+              {
+                models: ocrModels,
+                thinkingLevel: ocrThinkingLevel,
+                maxRetries: 1,
+                hedgeMs: mode === "accurate" ? 14_000 : 7_000,
+                totalBudgetMs: step1BudgetMs,
+              }
+            );
+            const copied = String(ocrResponse.text || "").trim();
+            if (copied.length >= 20) {
+              extractedOcrText = copied;
+              const ocrMs = Date.now() - step1StartedAt;
+              const localParseStartedAt = Date.now();
+              const fastRows = parseOcrPipeText(copied, sheetType);
+              if (fastRows.length > 0) {
+                rawResponseText = JSON.stringify({ scannedMatches: fastRows });
+                usedPipeline = "two-step-fast";
+                console.log(
+                  `[scan ${sheetType}/${mode}] 2-step-fast gemini ok: ` +
+                    `ocr=${ocrMs}ms, localParse=${Date.now() - localParseStartedAt}ms, rows=${fastRows.length}`
+                );
+              } else {
+                const remainingForStep2 = totalScanBudgetMs - (Date.now() - scanStartedAt);
+                if (remainingForStep2 >= 5000) {
+                  const step2StartedAt = Date.now();
+                  const parseResponse = await callGeminiWithKeys(
+                    geminiKeys,
+                    {
+                      contents: { parts: [{ text: buildTextParsePrompt(copied) }] },
+                      config: {
+                        responseMimeType: "application/json",
+                        responseSchema: scanResponseSchema,
+                        maxOutputTokens: 16384,
+                        systemInstruction:
+                          "You convert transcribed football odds-sheet text into strict structured JSON. Preserve every spelling, digit, sign, and arrow verbatim.",
+                      },
+                    },
+                    {
+                      models: fastTextModels,
+                      thinkingLevel: "minimal",
+                      maxRetries: 1,
+                      hedgeMs: 4500,
+                      totalBudgetMs: remainingForStep2,
+                    }
+                  );
+                  const step2Text = String(parseResponse.text || "").trim();
+                  if (step2Text) {
+                    const candidate = parseJsonStrict(step2Text, `${sheetType} step2 text parse`);
+                    const rows = normalizeScannedMatches(candidate?.scannedMatches, sheetType);
+                    if (rows.length > 0) {
+                      rawResponseText = JSON.stringify({ scannedMatches: rows });
+                      usedPipeline = "two-step";
+                      console.log(
+                        `[scan ${sheetType}/${mode}] 2-step gemini ok: ` +
+                          `ocr=${ocrMs}ms, parse=${Date.now() - step2StartedAt}ms, rows=${rows.length}`
+                      );
+                    }
+                  }
+                }
+              }
+            }
+          } catch (twoStepErr: any) {
+            const st = Number(twoStepErr?.status ?? twoStepErr?.code);
+            const msg = String(twoStepErr?.message || twoStepErr);
+            const isAuth =
+              st === 401 ||
+              st === 403 ||
+              /api key not valid|invalid api key|unauthenticated|permission denied|unauthorized/i.test(msg);
+            if (twoStepErr?.network || isAuth || st === 429) {
+              throw twoStepErr;
+            }
+            console.warn(
+              `[scan ${sheetType}/${mode}] gemini 2-step fallback to single-pass:`,
+              msg.slice(0, 180)
+            );
+          }
+        }
+
+        if (!rawResponseText) {
+          const remainingBudget = totalScanBudgetMs - (Date.now() - scanStartedAt);
+          if (remainingBudget < 5000) {
+            const timeoutErr: any = new Error(`Scan exceeded ${Math.round(totalScanBudgetMs / 1000)}s. Try Fast mode or retry.`);
+            timeoutErr.status = 504;
+            throw timeoutErr;
+          }
+
+          const contents: any[] = [{ text: prompt }];
+          if (image) {
+            const mimeMatch = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+            const base64Data = image.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "");
+            contents.push({
               inlineData: {
                 mimeType: mimeMatch ? mimeMatch[1] : "image/png",
-                data: image.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, ""),
+                data: base64Data,
               },
-            },
-            { text: "[Above is LOCAL ODDS SHEET]" },
-          ];
-          const nameModels = getTeamNameModelChain();
-          parallelNameCheckPromise = callGeminiWithKeys(
+            });
+            contents.push({ text: `[Above is ${sheetType.toUpperCase()} ODDS SHEET]` });
+          }
+          if (text && text.trim()) {
+            contents.push({ text: `${sheetType.toUpperCase()} text notes:\n${text}` });
+          }
+
+          // Only run the extra name check on single-pass fallback (2-step already did a clean read).
+          if (shouldRunNameCheck && image && !extractedOcrText) {
+            const mimeMatch = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+            const nameContents: any[] = [
+              { text: localNamesPrompt },
+              {
+                inlineData: {
+                  mimeType: mimeMatch ? mimeMatch[1] : "image/png",
+                  data: image.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, ""),
+                },
+              },
+              { text: "[Above is LOCAL ODDS SHEET]" },
+            ];
+            parallelNameCheckPromise = callGeminiWithKeys(
+              geminiKeys,
+              {
+                contents: { parts: nameContents },
+                config: {
+                  responseMimeType: "application/json",
+                  responseSchema: namesResponseSchema,
+                  maxOutputTokens: 8192,
+                  systemInstruction:
+                    "You read team-name cells from a Burmese football odds sheet. Output ONLY valid JSON.",
+                },
+              },
+              {
+                models: fastTextModels,
+                thinkingLevel: "minimal",
+                maxRetries: 1,
+                hedgeMs: mode === "accurate" ? undefined : 4000,
+                totalBudgetMs: Math.min(nameCheckMs + 2000, 18_000, remainingBudget),
+              }
+            )
+              .then((nameResponse) => {
+                const nameParsed = parseJsonStrict(nameResponse.text || "", "local name check");
+                const alt = new Map<number, { homeTeam: string; awayTeam: string }>();
+                if (Array.isArray(nameParsed?.names)) {
+                  nameParsed.names.forEach((entry: any) => {
+                    const idx = Number(entry?.index);
+                    if (Number.isInteger(idx) && idx >= 0) {
+                      alt.set(idx, {
+                        homeTeam: String(entry?.homeTeam ?? "").trim(),
+                        awayTeam: String(entry?.awayTeam ?? "").trim(),
+                      });
+                    }
+                  });
+                }
+                return alt.size > 0 ? alt : null;
+              })
+              .catch((nameErr: any) => {
+                console.warn("[scan] parallel name check skipped:", String(nameErr?.message || nameErr).slice(0, 200));
+                return null;
+              });
+          }
+
+          const response = await callGeminiWithKeys(
             geminiKeys,
             {
-              contents: { parts: nameContents },
+              contents: { parts: contents },
               config: {
                 responseMimeType: "application/json",
-                responseSchema: namesResponseSchema,
-                maxOutputTokens: 8192,
+                responseSchema: scanResponseSchema,
+                maxOutputTokens: 16384,
                 systemInstruction:
-                  "You read team-name cells from a Burmese football odds sheet. Output ONLY valid JSON.",
+                  "You are an expert OCR parser for football odds sheets. Extract league titles, time, teams, body, G, and odds accurately into structured JSON.",
               },
             },
             {
-              models: nameModels,
-              thinkingLevel: "minimal",
-              maxRetries: 1,
-              hedgeMs: mode === "accurate" ? undefined : 4000,
-              totalBudgetMs: Math.min(nameCheckMs + 2000, 18_000),
+              models: geminiModelChain,
+              thinkingLevel: geminiThinkingLevel,
+              hedgeMs: preset.fastFallback ? preset.hedgeMs : undefined,
+              totalBudgetMs: remainingBudget,
             }
-          )
-            .then((nameResponse) => {
-              const nameParsed = parseJsonStrict(nameResponse.text || "", "local name check");
-              const alt = new Map<number, { homeTeam: string; awayTeam: string }>();
-              if (Array.isArray(nameParsed?.names)) {
-                nameParsed.names.forEach((entry: any) => {
-                  const idx = Number(entry?.index);
-                  if (Number.isInteger(idx) && idx >= 0) {
-                    alt.set(idx, {
-                      homeTeam: String(entry?.homeTeam ?? "").trim(),
-                      awayTeam: String(entry?.awayTeam ?? "").trim(),
-                    });
-                  }
-                });
-              }
-              return alt.size > 0 ? alt : null;
-            })
-            .catch((nameErr: any) => {
-              console.warn("[scan] parallel name check skipped:", String(nameErr?.message || nameErr).slice(0, 200));
-              return null;
-            });
-        }
-
-        const response = await callGeminiWithKeys(
-          geminiKeys,
-          {
-            contents: { parts: contents },
-            config: {
-              responseMimeType: "application/json",
-              responseSchema: scanResponseSchema,
-              maxOutputTokens: 16384,
-              systemInstruction:
-                "You are an expert OCR parser for football odds sheets. Extract league titles, time, teams, body, G, and odds accurately into structured JSON.",
-            },
-          },
-          {
-            models: geminiModelChain,
-            thinkingLevel: geminiThinkingLevel,
-            hedgeMs: preset.fastFallback ? preset.hedgeMs : undefined,
-            totalBudgetMs: mainScanBudgetMs,
-          }
-        );
-
-        rawResponseText = response.text || "";
-        if (!rawResponseText.trim()) {
-          const finishReason = (response as any)?.candidates?.[0]?.finishReason;
-          const err: any = new Error(
-            `Gemini returned an empty response${finishReason ? ` (finishReason: ${finishReason})` : ""}. Try Fast mode or retry.`
           );
-          err.status = 502;
-          throw err;
+
+          rawResponseText = response.text || "";
+          if (!rawResponseText.trim()) {
+            const finishReason = (response as any)?.candidates?.[0]?.finishReason;
+            const err: any = new Error(
+              `Gemini returned an empty response${finishReason ? ` (finishReason: ${finishReason})` : ""}. Try Fast mode or retry.`
+            );
+            err.status = 502;
+            throw err;
+          }
+          console.log(
+            `[scan ${sheetType}/${mode}] completed via gemini single-pass in ${Date.now() - scanStartedAt}ms ` +
+              `(thoughts: ${(response as any)?.usageMetadata?.thoughtsTokenCount ?? 0} tokens)`
+          );
         }
-        console.log(
-          `[scan ${sheetType}/${mode}] completed via gemini in ${Date.now() - scanStartedAt}ms ` +
-            `(thoughts: ${(response as any)?.usageMetadata?.thoughtsTokenCount ?? 0} tokens)`
-        );
       }
 
       const parsed = parseJsonStrict(rawResponseText, `${sheetType} sheet scan`);
@@ -2934,6 +3201,8 @@ CRITICAL ACCURACY RULES:
         }
       }
       parsed.scanDebug = {
+        pipeline: usedPipeline,
+        ocrChars: extractedOcrText.length,
         rows: parsed.scannedMatches.length,
         goalDownFilled: goalDownCount,
         goalUpFilled: parsed.scannedMatches.filter((r: any) => r.goalLine).length,
