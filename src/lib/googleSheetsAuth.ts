@@ -2,12 +2,15 @@ import { getApp, getApps, initializeApp } from "firebase/app";
 import {
   browserLocalPersistence,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   setPersistence,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
+  type UserCredential,
 } from "firebase/auth";
 import firebaseConfig from "../../firebase-applet-config.json";
 
@@ -193,52 +196,132 @@ if (restoredToken) {
 }
 cachedProfile = readStoredProfile();
 
-export function initGoogleSheetsAuth(
-  onAuthSuccess?: (user: GoogleAccountProfile, accessToken: string) => void,
-  onAuthFailure?: (user: GoogleAccountProfile | null) => void
-) {
-  return onAuthStateChanged(auth, (user) => {
-    const accessToken = getGoogleSheetsAccessToken();
-    if (user) {
-      const profile = pickProfile(user);
-      if (Object.values(profile).some(Boolean) && !sameProfile(cachedProfile, profile)) {
-        persistProfile(profile);
-      }
-      const resolvedProfile =
-        cachedProfile ?? (Object.values(profile).some(Boolean) ? profile : EMPTY_PROFILE);
-      if (accessToken) {
-        onAuthSuccess?.(resolvedProfile, accessToken);
-      } else if (!isSigningIn) {
-        onAuthFailure?.(resolvedProfile);
-      }
-      return;
-    }
-
-    // Firebase's own session may be missing after a reload (private tab,
-    // evicted IndexedDB, some mobile/PWA storage policies). Our persisted token
-    // is the session source of truth, so stay signed in while it is valid.
-    if (accessToken) {
-      onAuthSuccess?.(cachedProfile ?? EMPTY_PROFILE, accessToken);
-      return;
-    }
-    onAuthFailure?.(cachedProfile);
-  });
-}
-
-export async function signInWithGoogleSheets(): Promise<{
+function completeSignIn(result: UserCredential): {
   user: GoogleAccountProfile;
   accessToken: string;
-}> {
+} {
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (!credential?.accessToken) {
+    throw new Error("Google Sheets ခွင့်ပြုချက် token မရရှိပါ။ ထပ်မံကြိုးစားပါ။");
+  }
+  const profile = pickProfile(result.user);
+  persistAccessToken(credential.accessToken, profile);
+  return { user: profile, accessToken: credential.accessToken };
+}
+
+type RedirectOutcome =
+  | { kind: "none" }
+  | { kind: "done" }
+  | { kind: "error"; error: unknown };
+
+let redirectOutcomePromise: Promise<RedirectOutcome> | null = null;
+
+/**
+ * Resolve a sign-in that came back from the full-page redirect fallback.
+ * Memoized because Firebase expects getRedirectResult() to be called once per
+ * page load, and React may mount the auth effect more than once in dev.
+ */
+function settleRedirectSignIn(): Promise<RedirectOutcome> {
+  if (!redirectOutcomePromise) {
+    redirectOutcomePromise = getRedirectResult(auth)
+      .then((result): RedirectOutcome => {
+        if (!result) return { kind: "none" };
+        completeSignIn(result);
+        return { kind: "done" };
+      })
+      .catch((error: unknown): RedirectOutcome => ({ kind: "error", error }));
+  }
+  return redirectOutcomePromise;
+}
+
+export function initGoogleSheetsAuth(
+  onAuthSuccess?: (user: GoogleAccountProfile, accessToken: string) => void,
+  onAuthFailure?: (user: GoogleAccountProfile | null) => void,
+  onRedirectError?: (error: unknown) => void
+) {
+  let active = true;
+  let redirectSettled = false;
+  let queuedEmit: (() => void) | null = null;
+
+  const redirectOutcome = settleRedirectSignIn();
+  void redirectOutcome.then((outcome) => {
+    redirectSettled = true;
+    if (!active) return;
+    if (outcome.kind === "error") onRedirectError?.(outcome.error);
+    const emit = queuedEmit;
+    queuedEmit = null;
+    emit?.();
+  });
+
+  const unsubscribe = onAuthStateChanged(auth, (user) => {
+    // Hold the first emission until the redirect result has been committed,
+    // otherwise returning from a redirect briefly looks like a signed-out
+    // session before the OAuth token lands in localStorage.
+    const emit = () => {
+      if (!active) return;
+      const accessToken = getGoogleSheetsAccessToken();
+      if (user) {
+        const profile = pickProfile(user);
+        if (Object.values(profile).some(Boolean) && !sameProfile(cachedProfile, profile)) {
+          persistProfile(profile);
+        }
+        const resolvedProfile =
+          cachedProfile ?? (Object.values(profile).some(Boolean) ? profile : EMPTY_PROFILE);
+        if (accessToken) {
+          onAuthSuccess?.(resolvedProfile, accessToken);
+        } else if (!isSigningIn) {
+          onAuthFailure?.(resolvedProfile);
+        }
+        return;
+      }
+
+      // Firebase's own session may be missing after a reload (private tab,
+      // evicted IndexedDB, some mobile/PWA storage policies). Our persisted token
+      // is the session source of truth, so stay signed in while it is valid.
+      if (accessToken) {
+        onAuthSuccess?.(cachedProfile ?? EMPTY_PROFILE, accessToken);
+        return;
+      }
+      onAuthFailure?.(cachedProfile);
+    };
+    if (redirectSettled) {
+      emit();
+    } else {
+      queuedEmit = emit;
+    }
+  });
+
+  return () => {
+    active = false;
+    unsubscribe();
+  };
+}
+
+export type GoogleSheetsSignInResult =
+  | { status: "signed-in"; user: GoogleAccountProfile; accessToken: string }
+  | { status: "redirecting" };
+
+export async function signInWithGoogleSheets(): Promise<GoogleSheetsSignInResult> {
   isSigningIn = true;
   try {
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error("Google Sheets ခွင့်ပြုချက် token မရရှိပါ။ ထပ်မံကြိုးစားပါ။");
+    let result: UserCredential;
+    try {
+      result = await signInWithPopup(auth, provider);
+    } catch (error: unknown) {
+      const code = String((error as { code?: string } | null)?.code || "");
+      // Edge and locked-down browsers can block the popup outright. Fall back
+      // to a full-page redirect so sign-in still works without asking the user
+      // to change browser settings.
+      if (
+        code === "auth/popup-blocked" ||
+        code === "auth/operation-not-supported-in-this-environment"
+      ) {
+        await signInWithRedirect(auth, provider);
+        return { status: "redirecting" };
+      }
+      throw error;
     }
-    const profile = pickProfile(result.user);
-    persistAccessToken(credential.accessToken, profile);
-    return { user: profile, accessToken: credential.accessToken };
+    return { status: "signed-in", ...completeSignIn(result) };
   } finally {
     isSigningIn = false;
   }

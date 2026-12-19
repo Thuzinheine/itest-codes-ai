@@ -1102,6 +1102,31 @@ interface ConfirmRequest {
   onConfirm: () => void;
 }
 
+function googleSignInErrorMessage(err: unknown, language: "mm" | "en"): string {
+  const code = String((err as { code?: string } | null)?.code || "");
+  const message = String((err as { message?: string } | null)?.message || "");
+  if (code === "auth/popup-closed-by-user") {
+    return language === "mm"
+      ? "Google Sign-In ဝင်းဒိုးကို ပိတ်လိုက်ပါသည်။"
+      : "Google Sign-In window was closed.";
+  }
+  if (code === "auth/popup-blocked") {
+    return language === "mm"
+      ? "Browser မှ Popup ကို ပိတ်ထားပါသည်။ Popup ခွင့်ပြုပြီး ထပ်စမ်းပါ။"
+      : "Popup was blocked by your browser. Please allow popups and try again.";
+  }
+  if (code === "auth/unauthorized-domain") {
+    const host = typeof window !== "undefined" ? window.location.hostname : "";
+    return language === "mm"
+      ? `ဤ Domain (${host}) ကို Firebase Authentication ၏ Authorized domains ထဲတွင် မထည့်ရသေးပါ။ Firebase Console > Authentication > Settings > Authorized domains တွင် ထည့်သွင်းပြီး ထပ်စမ်းပါ။`
+      : `This domain (${host}) is not in Firebase Authorized domains. Add it under Firebase Console > Authentication > Settings > Authorized domains.`;
+  }
+  return (
+    message ||
+    (language === "mm" ? "Google Sign-In မအောင်မြင်ပါ။" : "Google Sign-In failed.")
+  );
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>("dashboard");
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
@@ -1134,6 +1159,10 @@ export default function App() {
    *  explicit opt-in because any script on the page can read localStorage. */
   const [rememberApiKey, setRememberApiKey] = useState(false);
   const [language, setLanguage] = useState<"mm" | "en">("mm");
+  const languageRef = useRef(language);
+  useEffect(() => {
+    languageRef.current = language;
+  }, [language]);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   // Scan speed preset: "fast" leads with the lite models, "balanced" is the
   // default mix, "accurate" spends thinking tokens on hard-to-read photos.
@@ -1326,6 +1355,13 @@ export default function App() {
       (user) => {
         setGoogleAuthUser(user);
         setGoogleAccessToken(null);
+        setNeedsAuth(true);
+        setIsCheckingAuth(false);
+      },
+      (error) => {
+        const msg = googleSignInErrorMessage(error, languageRef.current);
+        setTeamSaveError(msg);
+        setAuthNotice(msg);
         setNeedsAuth(true);
         setIsCheckingAuth(false);
       }
@@ -2853,32 +2889,25 @@ export default function App() {
     setGoogleAuthLoading(true);
     setTeamSaveError(null);
     setAuthNotice(null);
+    let redirecting = false;
     try {
-      const { user, accessToken } = await signInWithGoogleSheets();
-      setGoogleAuthUser(user);
-      setGoogleAccessToken(accessToken);
+      const result = await signInWithGoogleSheets();
+      if (result.status === "redirecting") {
+        // The page is navigating to Google and back; keep the button in its
+        // loading state until the redirect takes over.
+        redirecting = true;
+        return;
+      }
+      setGoogleAuthUser(result.user);
+      setGoogleAccessToken(result.accessToken);
       setNeedsAuth(false);
       setIsCheckingAuth(false);
-    } catch (err: any) {
-      const code = String(err?.code || "");
-      const msg =
-        code === "auth/popup-closed-by-user"
-          ? language === "mm"
-            ? "Google Sign-In ဝင်းဒိုးကို ပိတ်လိုက်ပါသည်။"
-            : "Google Sign-In window was closed."
-          : code === "auth/popup-blocked"
-          ? language === "mm"
-            ? "Browser မှ Popup ကို ပိတ်ထားပါသည်။ Popup ခွင့်ပြုပြီး ထပ်စမ်းပါ။"
-            : "Popup was blocked by your browser. Please allow popups and try again."
-          : code === "auth/unauthorized-domain"
-          ? language === "mm"
-            ? `ဤ Domain (${typeof window !== "undefined" ? window.location.hostname : ""}) ကို Firebase Authentication ၏ Authorized domains ထဲတွင် မထည့်ရသေးပါ။ Firebase Console > Authentication > Settings > Authorized domains တွင် ထည့်သွင်းပြီး ထပ်စမ်းပါ။`
-            : `This domain (${typeof window !== "undefined" ? window.location.hostname : ""}) is not in Firebase Authorized domains. Add it under Firebase Console > Authentication > Settings > Authorized domains.`
-          : String(err?.message || (language === "mm" ? "Google Sign-In မအောင်မြင်ပါ။" : "Google Sign-In failed."));
+    } catch (err) {
+      const msg = googleSignInErrorMessage(err, language);
       setTeamSaveError(msg);
       setAuthNotice(msg);
     } finally {
-      setGoogleAuthLoading(false);
+      if (!redirecting) setGoogleAuthLoading(false);
     }
   };
 
