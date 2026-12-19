@@ -1,16 +1,22 @@
+import { useId } from "react";
+
 /**
  * Brand mark for ဘော်လုံးပွဲ ကြေးတိုက်စနစ် / Football Odds Matcher.
  *
- * This is a vector redraw of the approved artwork, not a reinterpretation:
- * the tile outline, the letter contour and the colour ramp were measured
- * from the source bitmap (marching-squares contour walk at 512px, then
- * Ramer-Douglas-Peucker at 1.15px) and re-emitted as SVG paths. Rendered
- * at 256px it differs from the PNG by ~2/255 mean absolute error.
+ * Symbol-only mark: a football caught mid-scan.
  *
- * Why vector at all: the mark is used at 16px (favicon), 36-52px (sidebar,
- * headers) and 56-64px (sign-in). A single PNG cannot stay crisp across
- * that range, and every derived icon file used to drift out of sync with
- * the in-app logo. One source of truth fixes both.
+ *   - left half: the real football — paper panels, ink pentagon seam
+ *   - right half: the same ball in shadow, waiting to be read
+ *   - the ring, the vertical split line and the sand ray are the scanner
+ *
+ * This is the small-size drawing kept as the one true mark: it stays clean
+ * from 16px (favicon) up to 64px (sign-in), so the app logo and every icon
+ * file are the same geometry. Built from primitives on a 64 grid — no
+ * traced contours, no clip paths beyond the single half-disc mask.
+ *
+ * The tile path is the measured superellipse contour carried over from the
+ * previous mark (marching-squares walk at 512px, Ramer-Douglas-Peucker at
+ * 1.15px).
  *
  * Colours are fixed brand values - they are intentionally not tied to the
  * app's light/dark palette tokens. A brand mark does not restyle itself.
@@ -24,35 +30,49 @@ export interface BrandLogoProps {
 const TILE_PATH =
   "M0.00 11.19C0.01 4.14 0.02 10.79 0.05 10.55C0.08 10.32 0.13 10.04 0.20 9.76C0.27 9.49 0.35 9.20 0.45 8.91C0.55 8.62 0.66 8.32 0.79 8.02C0.92 7.72 1.06 7.42 1.22 7.13C1.38 6.83 1.56 6.53 1.74 6.24C1.93 5.95 2.13 5.65 2.34 5.37C2.55 5.09 2.78 4.81 3.01 4.54C3.25 4.27 3.49 4.00 3.75 3.75C4.00 3.49 4.27 3.25 4.54 3.01C4.81 2.78 5.09 2.55 5.37 2.34C5.65 2.13 5.95 1.93 6.24 1.74C6.53 1.56 6.83 1.38 7.13 1.22C7.42 1.06 7.72 0.92 8.02 0.79C8.32 0.66 8.62 0.55 8.91 0.45C9.20 0.35 9.49 0.27 9.76 0.20C10.04 0.13 10.32 0.08 10.55 0.05C10.79 0.02 4.14 0.01 11.19 0.00C18.23 -0.01 45.77 -0.01 52.81 0.00C59.86 0.01 53.21 0.02 53.45 0.05C53.68 0.08 53.96 0.13 54.24 0.20C54.51 0.27 54.80 0.35 55.09 0.45C55.38 0.55 55.68 0.66 55.98 0.79C56.28 0.92 56.58 1.06 56.87 1.22C57.17 1.38 57.47 1.56 57.76 1.74C58.05 1.93 58.35 2.13 58.63 2.34C58.91 2.55 59.19 2.78 59.46 3.01C59.73 3.25 60.00 3.49 60.25 3.75C60.51 4.00 60.75 4.27 60.99 4.54C61.22 4.81 61.45 5.09 61.66 5.37C61.87 5.65 62.07 5.95 62.26 6.24C62.44 6.53 62.62 6.83 62.78 7.13C62.94 7.42 63.08 7.72 63.21 8.02C63.34 8.32 63.45 8.62 63.55 8.91C63.65 9.20 63.73 9.49 63.80 9.76C63.87 10.04 63.92 10.32 63.95 10.55C63.98 10.79 63.99 4.14 64.00 11.19C64.01 18.23 64.01 45.77 64.00 52.81C63.99 59.86 63.98 53.21 63.95 53.45C63.92 53.68 63.87 53.96 63.80 54.24C63.73 54.51 63.65 54.80 63.55 55.09C63.45 55.38 63.34 55.68 63.21 55.98C63.08 56.28 62.94 56.58 62.78 56.87C62.62 57.17 62.44 57.47 62.26 57.76C62.07 58.05 61.87 58.35 61.66 58.63C61.45 58.91 61.22 59.19 60.99 59.46C60.75 59.73 60.51 60.00 60.25 60.25C60.00 60.51 59.73 60.75 59.46 60.99C59.19 61.22 58.91 61.45 58.63 61.66C58.35 61.87 58.05 62.07 57.76 62.26C57.47 62.44 57.17 62.62 56.87 62.78C56.58 62.94 56.28 63.08 55.98 63.21C55.68 63.34 55.38 63.45 55.09 63.55C54.80 63.65 54.51 63.73 54.24 63.80C53.96 63.87 53.68 63.92 53.45 63.95C53.21 63.98 59.86 63.99 52.81 64.00C45.77 64.01 18.23 64.01 11.19 64.00C4.14 63.99 10.79 63.98 10.55 63.95C10.32 63.92 10.04 63.87 9.76 63.80C9.49 63.73 9.20 63.65 8.91 63.55C8.62 63.45 8.32 63.34 8.02 63.21C7.72 63.08 7.42 62.94 7.13 62.78C6.83 62.62 6.53 62.44 6.24 62.26C5.95 62.07 5.65 61.87 5.37 61.66C5.09 61.45 4.81 61.22 4.54 60.99C4.27 60.75 4.00 60.51 3.75 60.25C3.49 60.00 3.25 59.73 3.01 59.46C2.78 59.19 2.55 58.91 2.34 58.63C2.13 58.35 1.93 58.05 1.74 57.76C1.56 57.47 1.38 57.17 1.22 56.87C1.06 56.58 0.92 56.28 0.79 55.98C0.66 55.68 0.55 55.38 0.45 55.09C0.35 54.80 0.27 54.51 0.20 54.24C0.13 53.96 0.08 53.68 0.05 53.45C0.02 53.21 0.01 59.86 0.00 52.81C-0.01 45.77 -0.01 18.23 0.00 11.19Z";
 
-const MARK_PATH =
-  "M28.75 15.69L25.38 16.81L22.25 18.94L18.69 22.50L15.31 27.00L11.69 33.00L9.06 38.25L6.94 43.13L7.06 44.75L8.13 46.06L8.88 46.44L10.13 46.56L11.00 46.31L12.06 45.50L16.19 36.63L18.31 32.88L20.94 28.88L23.81 25.25L25.50 23.56L27.50 22.06L29.13 21.31L30.88 21.31L32.00 21.94L32.69 22.50L32.69 22.75L29.56 26.13L27.56 28.75L25.31 32.50L24.44 34.63L23.81 37.63L23.94 39.50L24.81 41.75L26.50 43.56L27.88 44.44L29.63 45.06L32.88 45.19L35.50 44.19L37.00 43.06L38.56 41.50L40.69 38.13L41.69 35.50L42.06 33.75L42.31 31.38L42.19 28.75L41.69 26.13L40.81 23.75L43.00 22.56L46.00 21.69L48.38 21.69L49.38 22.06L50.56 23.13L51.06 24.50L51.19 26.50L50.94 28.88L50.06 32.13L47.94 37.88L47.94 39.75L48.75 40.94L50.38 41.69L51.63 41.56L53.06 40.63L53.69 39.50L55.56 34.13L56.44 31.13L56.94 28.25L56.81 23.25L55.94 20.75L55.06 19.38L53.25 17.69L52.25 17.06L49.25 16.06L46.75 15.94L43.88 16.31L41.38 17.06L37.25 19.06L35.50 17.44L32.88 16.06L31.38 15.69ZM35.88 27.69L32.06 32.25L30.31 35.25L29.69 37.00L29.56 38.38L29.69 38.75L30.75 39.56L32.13 39.56L33.50 38.56L34.81 36.88L35.69 35.13L36.44 32.00L36.44 29.50L36.06 27.75ZM47.63 42.44L46.50 42.94L45.56 44.00L45.31 44.63L45.44 46.38L46.25 47.44L47.38 48.06L49.13 48.06L49.88 47.69L50.69 46.88L51.19 45.75L51.19 44.88L50.56 43.50L49.75 42.81L48.75 42.44Z";
+/** Ink from the light theme — the tile and the football's dark seam. */
+const TILE = "#14181C";
+/** Deep ink — the unscanned right half of the ball. */
+const DEEP = "#0A0F14";
+/** Paper from the light theme — the scanned half, ring and split line. */
+const PAPER = "#FBFBF9";
 
-/** Ramp sampled from the source artwork, left (pink) to right (yellow). */
-const RAMP: ReadonlyArray<{ o: number; c: string }> = [
-      { o: 0.000, c: "#D61954" },
-      { o: 0.031, c: "#D61954" },
-      { o: 0.094, c: "#D71D52" },
-      { o: 0.156, c: "#DA2B4D" },
-      { o: 0.219, c: "#DC3946" },
-      { o: 0.281, c: "#E0483F" },
-      { o: 0.344, c: "#E35938" },
-      { o: 0.406, c: "#E66732" },
-      { o: 0.469, c: "#E9752C" },
-      { o: 0.531, c: "#ED8525" },
-      { o: 0.594, c: "#F0951E" },
-      { o: 0.656, c: "#F3A318" },
-      { o: 0.719, c: "#F5B113" },
-      { o: 0.781, c: "#FAC808" },
-      { o: 0.844, c: "#FDD204" },
-      { o: 0.906, c: "#FDD103" },
-      { o: 0.969, c: "#FDD103" },
-      { o: 1.000, c: "#FDD103" },
+/**
+ * Ray ramp, centre to tip. It stays on the pale half of the brand ramp:
+ * the deep amber disappears against ink once the mark is below 32px.
+ */
+const RAY_RAMP: ReadonlyArray<{ o: number; c: string }> = [
+  { o: 0, c: "#D9BE86" },
+  { o: 0.55, c: "#F0DCAE" },
+  { o: 1, c: "#FBFBF9" },
 ];
 
-const TILE = "#631331";
+/** Ball radius — shared by the disc, the paper half and the scan ring. */
+const BALL_R = 21;
+/** Scanner ring stroke. */
+const RING_W = 3;
+/** Central pentagon radius (the pin clipped to the scanned half). */
+const PIN_R = 5.9;
+/** Soft sand bloom behind the ray, then the ray itself. */
+const GLOW_W = 5.4;
+const RAY_W = 3.1;
+/** Vertical split line and its centre hub. */
+const LINE_W = 2.6;
+const HUB_R = 2.2;
+
+/** Left half-disc of the r=21 ball, used both as fill and as the pin mask. */
+const BALL_LEFT = "M32 11A21 21 0 0 0 32 53Z";
+/** Top of the central pentagon (r=5.9, point up), clipped to the left half. */
+const PIN_POINTS = "32,26.1 37.61,30.18 35.47,36.77 28.53,36.77 26.39,30.18";
+/** Diagonal scan ray leaving the ball at the upper right. */
+const RAY_PATH = "M32 32L55.6 10.8";
+/** Vertical split line, passing through the ring at both ends. */
+const SCAN_LINE = "M32 5.4V58.6";
 
 export function BrandLogo({ size = 36, className = "", title }: BrandLogoProps) {
-  const gradientId = "brand-ramp";
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const rayId = `brand-ray-${uid}`;
+  const clipId = `brand-left-${uid}`;
 
   return (
     <svg
@@ -67,21 +87,60 @@ export function BrandLogo({ size = 36, className = "", title }: BrandLogoProps) 
     >
       <defs>
         <linearGradient
-          id={gradientId}
+          id={rayId}
           gradientUnits="userSpaceOnUse"
-          x1="6.65"
-          y1="31.21"
-          x2="57.23"
-          y2="32.54"
+          x1="32"
+          y1="32"
+          x2="55.6"
+          y2="10.8"
         >
-          {RAMP.map((s) => (
+          {RAY_RAMP.map((s) => (
             <stop key={s.o} offset={s.o} stopColor={s.c} />
           ))}
         </linearGradient>
+        <clipPath id={clipId}>
+          <path d={BALL_LEFT} />
+        </clipPath>
       </defs>
 
+      {/* tile */}
       <path d={TILE_PATH} fill={TILE} />
-      <path d={MARK_PATH} fill={`url(#${gradientId})`} fillRule="evenodd" />
+
+      {/* ball: deep right half, paper left half, ink seam pinned to the left */}
+      <circle cx={32} cy={32} r={BALL_R} fill={DEEP} />
+      <path d={BALL_LEFT} fill={PAPER} />
+      <polygon points={PIN_POINTS} fill={TILE} clipPath={`url(#${clipId})`} />
+
+      {/* scan ring */}
+      <circle cx={32} cy={32} r={BALL_R} fill="none" stroke={PAPER} strokeWidth={RING_W} />
+
+      {/* scan ray */}
+      <path
+        d={RAY_PATH}
+        fill="none"
+        stroke="#F0DCAE"
+        strokeWidth={GLOW_W}
+        strokeLinecap="round"
+        opacity={0.2}
+      />
+      <path
+        d={RAY_PATH}
+        fill="none"
+        stroke={`url(#${rayId})`}
+        strokeWidth={RAY_W}
+        strokeLinecap="round"
+      />
+
+      {/* split line and hub */}
+      <path
+        d={SCAN_LINE}
+        fill="none"
+        stroke={PAPER}
+        strokeWidth={LINE_W}
+        strokeLinecap="round"
+        opacity={0.92}
+      />
+      <circle cx={32} cy={32} r={HUB_R} fill={PAPER} />
     </svg>
   );
 }
