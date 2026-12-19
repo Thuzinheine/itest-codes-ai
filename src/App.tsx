@@ -3808,8 +3808,8 @@ export default function App() {
           <div className="w-full max-w-5xl grid grid-cols-1 md:grid-cols-12 items-center gap-10 sm:gap-14 md:gap-10 lg:gap-20">
             <div className="md:col-span-7 space-y-6 text-center sm:space-y-7 md:text-left">
               <div className="hidden sm:flex justify-center md:justify-start">
-                <BrandLogo size={56} className="shadow-xl shadow-slate-950/35 lg:hidden" />
-                <BrandLogo size={64} className="hidden shadow-xl shadow-slate-950/35 lg:block" />
+                <BrandLogo size={56} className="drop-shadow-[0_16px_20px_rgba(2,6,23,0.35)] lg:hidden" />
+                <BrandLogo size={64} className="hidden drop-shadow-[0_16px_20px_rgba(2,6,23,0.35)] lg:block" />
               </div>
               <div className="space-y-4 sm:space-y-5">
                 <h1
