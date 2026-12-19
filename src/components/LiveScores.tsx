@@ -89,9 +89,13 @@ function kickoffTime(iso: string | null, language: "mm" | "en"): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
+  // A 24-hour clock on purpose: this sits in a ~52px centre column, and "07:00 PM"
+  // wraps to two lines there. 24h keeps every kick-off on one line in both
+  // languages, which is what lets the column width stay fixed.
   return date.toLocaleTimeString(language === "mm" ? "my-MM" : "en-GB", {
     hour: "2-digit",
     minute: "2-digit",
+    hourCycle: "h23",
   });
 }
 
@@ -330,14 +334,17 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
     : "bg-slate-800/70 text-slate-300 hover:bg-slate-700";
   const chipActive = "bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/25";
 
-  const statusPill = (match: LiveMatch) => {
+  /**
+   * The tag that replaces the clock for a match that is not simply scheduled.
+   *
+   * Live shows the minute in green (the one thing a live row must tell you),
+   * finished shows "FT". Scheduled returns null because the kick-off time sits
+   * in the same column and already says everything.
+   */
+  const clockTag = (match: LiveMatch) => {
     if (match.status === "live") {
       return (
-        <span
-          className={`inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-bold tabular-nums ${
-            isLight ? "text-emerald-700" : "text-emerald-400"
-          }`}
-        >
+        <span className="inline-flex items-center gap-1 text-[11px] font-bold tabular-nums text-emerald-500">
           <span className="relative flex h-1.5 w-1.5">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-70" />
             <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-500" />
@@ -347,10 +354,77 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
       );
     }
     if (match.status === "finished") {
-      return <span className={`text-xs font-semibold ${muted}`}>{copy.finished}</span>;
+      return <span className={`text-[11px] font-bold ${muted}`}>{copy.finished}</span>;
     }
-    return <span className={`text-xs font-semibold tabular-nums ${muted}`}>{copy.scheduled}</span>;
+    return null;
   };
+
+  /**
+   * Centre column: the score when there is one, the kick-off time when there
+   * is not. This is the column that both team names are measured against, so
+   * it stays a fixed width — a changing width would move the names on every
+   * score change.
+   */
+  const centreColumn = (match: LiveMatch) => {
+    const hasScore =
+      (match.status === "live" || match.status === "finished") &&
+      match.home.score !== null &&
+      match.away.score !== null;
+
+    if (!hasScore) {
+      return (
+        <span className={`text-xs font-semibold tabular-nums ${muted}`}>
+          {kickoffTime(match.kickoff, language)}
+        </span>
+      );
+    }
+
+    return (
+      <>
+        <span
+          className={`text-sm font-bold leading-none tabular-nums ${
+            match.status === "live" ? "text-emerald-500" : strong
+          }`}
+        >
+          {match.home.score} - {match.away.score}
+        </span>
+        <span className="mt-0.5 leading-none">{clockTag(match)}</span>
+      </>
+    );
+  };
+
+  /**
+   * One match, as a single row with the two clubs on either side of the score.
+   *
+   * This is the shape every football scores list converges on, and it is the
+   * answer to the dead space the old stacked layout left: with the home name
+   * running rightwards from the crest and the away name running leftwards into
+   * the score, the middle of the row is occupied instead of hollow. Both names
+   * truncate, so a long one loses characters rather than pushing the score off
+   * centre.
+   */
+  const matchRow = (match: LiveMatch, homeWon: boolean, awayWon: boolean) => (
+    <li
+      key={match.id}
+      className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 px-2 py-2.5 md:gap-2 md:px-4"
+    >
+      <div className={`flex min-w-0 items-center gap-1 md:gap-2 ${awayWon ? "opacity-55" : ""}`}>
+        {crest(match.home, awayWon)}
+        <span className={`min-w-0 truncate text-[12.5px] font-semibold leading-tight md:text-sm ${strong}`}>
+          {match.home.name}
+        </span>
+      </div>
+      <div className="flex w-11 shrink-0 flex-col items-center justify-center md:w-16">
+        {centreColumn(match)}
+      </div>
+      <div className={`flex min-w-0 items-center justify-end gap-1 md:gap-2 ${homeWon ? "opacity-55" : ""}`}>
+        <span className={`min-w-0 truncate text-right text-[12.5px] font-semibold leading-tight md:text-sm ${strong}`}>
+          {match.away.name}
+        </span>
+        {crest(match.away, homeWon)}
+      </div>
+    </li>
+  );
 
   /**
    * Club crest, with the initials badge as the fallback.
@@ -364,26 +438,26 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
     const bg = team.color || (isLight ? "#e2e8f0" : "#1e293b");
     return (
       <span
-        className={`relative flex h-7 w-7 shrink-0 items-center justify-center ${dimmed ? "opacity-55" : ""}`}
+        className={`relative flex h-6 w-6 shrink-0 items-center justify-center md:h-7 md:w-7 ${dimmed ? "opacity-55" : ""}`}
         aria-hidden="true"
       >
         {team.logo && !failedLogos.has(team.logo) ? (
           <img
             src={`${LIVE_TEAM_LOGO_BASE}/${team.logo}`}
             alt=""
-            width={28}
-            height={28}
+            width={24}
+            height={24}
             decoding="async"
             // Verbatim from the feed, so it is already a path this origin trusts.
             // Sent with no referer: the CDN serves it either way, and there is no
             // reason to tell a third party which page the visitor is reading.
             referrerPolicy="no-referrer"
             onError={() => setFailedLogos((prev) => new Set(prev).add(team.logo!))}
-            className="h-7 w-7 object-contain"
+            className="h-6 w-6 object-contain md:h-7 md:w-7"
           />
         ) : (
           <span
-            className="flex h-7 w-7 items-center justify-center rounded-full text-[10px] font-bold leading-none text-white"
+            className="flex h-6 w-6 items-center justify-center rounded-full text-[9px] font-bold leading-none text-white md:h-7 md:w-7 md:text-[10px]"
             style={{ backgroundColor: bg }}
           >
             {initials}
@@ -392,16 +466,6 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
       </span>
     );
   };
-
-  const teamRow = (team: LiveMatch["home"], score: number | null, dimmed: boolean) => (
-    <div className={`flex items-center gap-2.5 ${dimmed ? "opacity-55" : ""}`}>
-      {crest(team, dimmed)}
-      <span className={`min-w-0 flex-1 truncate text-sm font-semibold ${strong}`}>{team.name}</span>
-      <span className={`w-6 shrink-0 text-right text-sm font-bold tabular-nums ${strong}`}>
-        {score === null ? "–" : score}
-      </span>
-    </div>
-  );
 
   return (
     <div className="space-y-6 animate-fadeIn">
@@ -670,22 +734,35 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
                     <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
                   </span>
                 )}
-                <span className={`min-w-0 flex-1 truncate text-sm font-bold tracking-tight ${strong}`}>
+                {/* Same size as the team names but heavier and full-contrast:
+                    a section header has to outrank the rows beneath it without
+                    needing a larger type size, which would look like a title
+                    competing with the content. */}
+                <span className={`min-w-0 flex-1 truncate text-[15px] font-extrabold tracking-tight ${strong}`}>
                   {league.name}
                 </span>
                 {league.country && (
                   <span
-                    className={`hidden shrink-0 rounded-md px-1.5 py-0.5 text-xs font-medium sm:inline ${
+                    className={`hidden shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold sm:inline ${
                       isLight ? "bg-slate-200/70 text-slate-600" : "bg-slate-800 text-slate-400"
                     }`}
                   >
                     {league.country}
                   </span>
                 )}
-                <span className={`shrink-0 text-xs font-semibold tabular-nums ${muted}`}>
+                <span
+                  className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                    isLight ? "bg-slate-200/70 text-slate-600" : "bg-slate-800 text-slate-400"
+                  }`}
+                >
                   {league.count}
                 </span>
               </div>
+              {/* One row per match, the shape every live-scores list settles on:
+                  home crest and name on the left, the score in a fixed centre
+                  column, away name and crest on the right. It fills the width of
+                  the card instead of leaving the middle hollow, and the centre
+                  column never moves because its width is fixed. */}
               <ul className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
                 {leagueMatches.map((match) => {
                   const homeWon =
@@ -698,20 +775,7 @@ export function LiveScores({ isLight, language }: LiveScoresProps) {
                     match.home.score !== null &&
                     match.away.score !== null &&
                     match.away.score > match.home.score;
-                  return (
-                    <li key={match.id} className="px-4 py-3">
-                      <div className="mb-2 flex items-center justify-between gap-2">
-                        {statusPill(match)}
-                        <span className={`text-xs font-semibold tabular-nums ${muted}`}>
-                          {kickoffTime(match.kickoff, language)}
-                        </span>
-                      </div>
-                      <div className="space-y-2">
-                        {teamRow(match.home, match.home.score, awayWon)}
-                        {teamRow(match.away, match.away.score, homeWon)}
-                      </div>
-                    </li>
-                  );
+                  return matchRow(match, homeWon, awayWon);
                 })}
               </ul>
             </section>
